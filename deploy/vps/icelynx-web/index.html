@@ -31,6 +31,10 @@ th{color:var(--dim);font-weight:normal}
 td.h{color:#fff}
 .note{font-size:.72em;color:var(--dim);line-height:1.5}
 .empty{color:var(--dim);font-size:.85em;padding:8px 0}
+.album{border:1px solid #1d2b30;border-radius:6px;padding:8px;margin-top:8px;background:#000;cursor:pointer}
+.album.open{border-color:var(--gold)}
+.album .t{color:#fff;font-weight:bold}
+.album table{margin-top:8px}
 </style>
 </head>
 <body>
@@ -59,6 +63,11 @@ td.h{color:#fff}
 <div class="panel">
   <h2>QOINWEAVERS <span id="wcount" class="mono"></span></h2>
   <div id="weavers"><div class="empty">Looking for QoinWeavers…</div></div>
+</div>
+
+<div class="panel">
+  <h2>ALBUMS · QUANTUM TIME ATTACK</h2>
+  <div id="albums"><div class="empty">No albums yet. Each day's blocks are published at 03:14 Eastern.</div></div>
 </div>
 
 <div class="panel">
@@ -145,6 +154,34 @@ function renderWeavers() {
   for (const el of document.querySelectorAll(".weaver")) el.onclick = () => { locked = el.dataset.m; renderWeavers(); };
 }
 
+let openAlbum = null;
+async function pollAlbums() {
+  try {
+    const {albums} = await get("/albums");
+    if (!albums.length) return;
+    const list = albums.slice().reverse().slice(0, 14);
+    $("albums").innerHTML = list.map(a => `<div class="album ${a.date === openAlbum ? "open" : ""}" data-d="${esc(a.date)}">
+      <div class="t">${esc(a.title)}</div>
+      <div class="mono">${a.tracks} tracks · ${a.tracks * 5} min · hash ${esc(short(a.album_hash))}</div>
+      <div class="tl"></div></div>`).join("");
+    for (const el of document.querySelectorAll(".album")) el.onclick = () => toggleAlbum(el.dataset.d);
+    if (openAlbum) showTracks(openAlbum);
+  } catch (e) {}
+}
+async function toggleAlbum(d) { openAlbum = openAlbum === d ? null : d; await pollAlbums(); }
+async function showTracks(d) {
+  const el = document.querySelector(`.album[data-d="${CSS.escape(d)}"] .tl`);
+  if (!el) return;
+  try {
+    const a = await get(`/album/${encodeURIComponent(d)}`);
+    const et = t => new Date(t).toLocaleTimeString("en-US", {timeZone: "America/New_York", hour12: false});
+    el.innerHTML = a.tracks.length ? `<div style="overflow-x:auto"><table><thead><tr><th>#</th><th>height</th><th>block</th><th>weaver</th><th>ET</th></tr></thead><tbody>` +
+      a.tracks.map(t => `<tr><td class="h">${t.track}</td><td>${t.height}</td><td title="${esc(t.block)}">${esc(short(t.block))}</td><td title="${esc(t.miner)}">${esc(short(t.miner))}</td><td>${esc(et(t.received_utc))}</td></tr>`).join("") +
+      `</tbody></table></div><div class="mono" style="margin-top:6px">album hash ${esc(a.album_hash)}<br>prev ${esc(short(a.prev_album_hash))} · <a style="color:var(--neon)" href="${RPC}/album/${encodeURIComponent(d)}.r01">segment ${esc(a.segment)}</a></div>` :
+      '<div class="empty">No blocks that day.</div>';
+  } catch (e) { el.innerHTML = '<div class="empty">Could not load this album.</div>'; }
+}
+
 function ago(sec) { sec = Math.max(0, Math.round(sec)); if (sec < 120) return sec + "s ago"; if (sec < 7200) return Math.round(sec / 60) + "m ago"; if (sec < 172800) return Math.round(sec / 3600) + "h ago"; return Math.round(sec / 86400) + "d ago"; }
 function seedOf(hex) { let s = 0; for (let i = 0; i < 16; i++) s = (s * 31 + parseInt(hex.slice(i * 2, i * 2 + 2), 16)) >>> 0; return s; }
 function rand(s) { return () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return ((s >>> 0) / 4294967296); }; }
@@ -182,7 +219,8 @@ function draw(t) {
   requestAnimationFrame(draw);
 }
 
-pollStatus(); pollWeavers();
+pollStatus(); pollWeavers(); pollAlbums();
+setInterval(pollAlbums, 60000);
 setInterval(pollStatus, 5000);
 setInterval(pollWeavers, 3000);
 setInterval(setFeed, 1000);

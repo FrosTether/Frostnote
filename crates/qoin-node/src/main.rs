@@ -13,7 +13,13 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 type R<T> = Result<T, Box<dyn std::error::Error>>;
-const LIMIT: usize = 512;
+// Stored blocks per node. Block files are named with a 6-digit height, so stay
+// below 1,000,000 to keep their sort order (about 9 years at 288 blocks a day).
+const LIMIT: usize = 900_000;
+// Each block's full ledger state is kept only for this many blocks below the
+// tip. Older states are dropped to save memory, which also means the node
+// refuses reorganisations deeper than this (about two hours).
+const KEEP_STATE: u64 = 24;
 // Remote QoinWeavers. Each weaver signs in with its wallet key and gets its own
 // job, so weavers never replace each other's challenge.
 const MAX_ROUNDS: usize = 64;
@@ -27,7 +33,8 @@ const SHARE_GAP: Duration = Duration::from_secs(1);
 const JOB_DOMAIN: &[u8] = b"QTST_WEAVER_JOB_V1";
 struct Entry {
     block: Block,
-    state: State,
+    // None once the block is more than KEEP_STATE below the tip.
+    state: Option<State>,
     tape: Hash,
 }
 struct Round {
@@ -41,6 +48,10 @@ struct Chain {
     rounds: BTreeMap<Hash, Round>,
     // One-time sign-in challenges and when they were issued.
     challenges: BTreeMap<Hash, Instant>,
+    // Block ids by height, so state pruning only visits newly expired heights.
+    heights: BTreeMap<u64, Vec<Hash>>,
+    // Heights below this have had their states dropped.
+    pruned: u64,
     dir: PathBuf,
     receipts: PathBuf,
     initial: State,
@@ -95,14 +106,15 @@ impl Chain {
     fn state(&self) -> &State {
         self.entries
             .get(&self.tip)
-            .map_or(&self.initial, |e| &e.state)
+            .and_then(|e| e.state.as_ref())
+            .unwrap_or(&self.initial)
     }
     fn ingest(&mut self, b: Block, persist: bool) -> R<String> {
         self.ingest_at(b, persist, now()?)
     }
     fn ingest_at(&mut self, b: Block, persist: bool, clock: u64) -> R<String> {
         if self.entries.len() >= LIMIT {
-            return Err("bounded development run full".into());
+            return Err("node block store full".into());
         }
         let id = b.h.block_id();
         if self.entries.contains_key(&id) {
@@ -118,7 +130,11 @@ impl Chain {
                 .entries
                 .get(&b.h.prev_block_id)
                 .ok_or("unknown parent")?;
-            (&e.state, e.tape)
+            let state = e
+                .state
+                .as_ref()
+                .ok_or("parent too old: reorganisation deeper than the kept state window")?;
+            (state, e.tape)
         };
         let state = parent.verify(&b, &mut self.worker)?;
         if self.initial.net == qtst() && !self.receipts.as_os_str().is_empty() {
@@ -154,15 +170,37 @@ impl Chain {
         if wins {
             self.tip = id
         }
+        let height = b.h.height;
         self.entries.insert(
             id,
             Entry {
                 block: b,
-                state,
+                state: Some(state),
                 tape,
             },
         );
+        self.heights.entry(height).or_default().push(id);
+        self.prune_states();
         Ok(line)
+    }
+    fn prune_states(&mut self) {
+        let tip_height = match self.entries.get(&self.tip) {
+            Some(e) => e.block.h.height,
+            None => return,
+        };
+        let floor = tip_height.saturating_sub(KEEP_STATE);
+        if floor <= self.pruned {
+            return;
+        }
+        let (heights, entries) = (&self.heights, &mut self.entries);
+        for ids in heights.range(self.pruned..floor).map(|(_, ids)| ids) {
+            for id in ids {
+                if let Some(e) = entries.get_mut(id) {
+                    e.state = None;
+                }
+            }
+        }
+        self.pruned = floor;
     }
     fn at(&self, height: u64) -> R<&Entry> {
         let mut e = self.entries.get(&self.tip).ok_or("empty")?;
@@ -474,6 +512,8 @@ fn main() -> R<()> {
     let mut chain = Chain {
         rounds: BTreeMap::new(),
         challenges: BTreeMap::new(),
+        heights: BTreeMap::new(),
+        pruned: 0,
         receipts,
         dir,
         initial: State::new(net),
@@ -529,6 +569,8 @@ fn shorter_harder_chain_wins() -> R<()> {
     let mut c = Chain {
         rounds: BTreeMap::new(),
         challenges: BTreeMap::new(),
+        heights: BTreeMap::new(),
+        pruned: 0,
         dir: PathBuf::new(),
         receipts: PathBuf::new(),
         initial: State::new(qtst()),
@@ -554,9 +596,12 @@ fn shorter_harder_chain_wins() -> R<()> {
     }
     assert_eq!((c.state().next, c.state().chainwork), (4, 20));
     for delta in [300, 600] {
-        let mut b = c.entries[&parent]
-            .state
-            .template([8; 32], None, t + delta)?;
+        let mut b =
+            c.entries[&parent]
+                .state
+                .as_ref()
+                .unwrap()
+                .template([8; 32], None, t + delta)?;
         b.seal(
             [7; 32],
             qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false),
@@ -583,6 +628,8 @@ fn reward_spacing_and_restart() -> R<()> {
     let fresh = || Chain {
         rounds: BTreeMap::new(),
         challenges: BTreeMap::new(),
+        heights: BTreeMap::new(),
+        pruned: 0,
         dir: d.clone(),
         receipts: d.clone(),
         initial: State::new(qtst()),
@@ -646,6 +693,8 @@ fn no_shortcut_for_first_reward() -> R<()> {
     let mut c = Chain {
         rounds: BTreeMap::new(),
         challenges: BTreeMap::new(),
+        heights: BTreeMap::new(),
+        pruned: 0,
         dir: PathBuf::new(),
         receipts: PathBuf::new(),
         initial: State::new(qtst()),

@@ -15,8 +15,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let net = parse_hash(fields[1])?;
     let count = fields[2].parse::<u64>()?;
-    if count > 512 {
-        return Err("outside development limit".into());
+    if count > 900_000 {
+        return Err("outside node block limit".into());
     }
     if a.len() == 2 {
         println!("{status}");

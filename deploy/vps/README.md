@@ -34,7 +34,7 @@ It builds with Rust 1.88, runs `cargo test -p qoin-node` before switching over, 
 
 ## 3. RPC endpoints
 
-`/status`, `/qtst/status.json`, `/block/<h>`, `/blocks?from=N&count=K` (max 24), `/tape/<h>`, `/weavers`. All GET, JSON, `no-store`, rate-limited per IP, CORS for `https://see.finux.tech`.
+`/status`, `/qtst/status.json`, `/block/<h>`, `/blocks?from=N&count=K` (max 24), `/tape/<h>`, `/weavers`, `/albums`, `/album/<date>`, `/album/<date>.r01`. All GET, JSON, `no-store`, rate-limited per IP, CORS for `https://see.finux.tech`.
 
 ## 4. Remote QoinWeavers
 

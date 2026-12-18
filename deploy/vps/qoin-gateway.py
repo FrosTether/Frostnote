@@ -15,18 +15,23 @@ Endpoints (all GET, JSON, Cache-Control: no-store):
     /blocks?from=N&count=K   up to 24 decoded blocks
     /tape/<height>       Tape B record hash for a height
     /weavers             active QoinWeavers (needs the remote-weavers node)
+    /albums              published daily albums (qoin-album.py)
+    /album/<YYYY-MM-DD>  one album's tracklist
+    /album/<YYYY-MM-DD>.r01  that album's segment file (raw blocks)
 
 Pure Python 3.10+, no installs.
 """
 import argparse
 import hashlib
 import json
+import re
 import socket
 import struct
 import threading
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 LIMIT = 65536
@@ -159,8 +164,16 @@ def utc_now():
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+ALBUM = re.compile(r"^(\d{4}-\d{2}-\d{2})(\.r01)?$")
+
+
+class Raw(bytes):
+    """A binary body to send as-is."""
+
+
 class Gateway(BaseHTTPRequestHandler):
     node: Node = None
+    albums: Path = None
     server_version = "qoin-gateway/1"
     hits = {}
 
@@ -178,10 +191,12 @@ class Gateway(BaseHTTPRequestHandler):
         return len(window) > 40
 
     def _send(self, code, body):
-        data = json.dumps(body, separators=(",", ":")).encode()
+        raw = isinstance(body, Raw)
+        data = bytes(body) if raw else json.dumps(body, separators=(",", ":")).encode()
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", "application/octet-stream" if raw else "application/json")
+        # Published albums never change; everything else is live.
+        self.send_header("Cache-Control", "public, max-age=86400, immutable" if raw else "no-store")
         origin = self.headers.get("Origin")
         if origin in ALLOWED_ORIGINS:
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -246,6 +261,25 @@ class Gateway(BaseHTTPRequestHandler):
                 if "unknown command" in str(e):
                     return {"supported": False, "weavers": [], "updated_utc": utc_now()}
                 raise
+        if parts == ["albums"]:
+            index = self.albums / "index.json" if self.albums else None
+            if not index or not index.is_file():
+                return {"albums": []}
+            return {"albums": json.loads(index.read_text())["albums"]}
+        if len(parts) == 2 and parts[0] == "album" and self.albums:
+            m = ALBUM.match(parts[1])
+            if not m:
+                raise LookupError
+            name = f"album-{m.group(1)}"
+            if m.group(2):
+                f = self.albums / f"{name}.r01"
+                if not f.is_file():
+                    raise LookupError
+                return Raw(f.read_bytes())
+            f = self.albums / f"{name}.json"
+            if not f.is_file():
+                raise LookupError
+            return json.loads(f.read_text())
         raise LookupError
 
 
@@ -260,9 +294,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--node-port", type=int, default=18731)
     ap.add_argument("--listen", default="127.0.0.1:8787")
+    ap.add_argument("--albums", default="/var/lib/qoin/albums")
     a = ap.parse_args()
     host, port = a.listen.rsplit(":", 1)
     Gateway.node = Node(a.node_port)
+    Gateway.albums = Path(a.albums)
     srv = ThreadingHTTPServer((host, int(port)), Gateway)
     print(f"qoin-gateway on {a.listen} -> node 127.0.0.1:{a.node_port}", flush=True)
     srv.serve_forever()

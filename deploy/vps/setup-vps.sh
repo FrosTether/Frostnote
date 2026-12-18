@@ -39,6 +39,7 @@ apt-get install -y caddy
 echo "== qoin user and source"
 id qoin >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/qoin --shell /usr/sbin/nologin qoin
 install -d -o qoin -g qoin -m 700 /var/lib/qoin/data
+install -d -o qoin -g qoin -m 755 /var/lib/qoin/albums
 rm -rf /opt/frostnote.new
 cp -a "$src" /opt/frostnote.new
 chown -R qoin:qoin /opt/frostnote.new
@@ -91,7 +92,7 @@ Description=rpc.finux.tech read-only gateway
 After=qoin-node.service
 [Service]
 User=qoin
-ExecStart=/usr/bin/python3 -I /opt/frostnote/deploy/vps/qoin-gateway.py --node-port $NODE_PORT --listen 127.0.0.1:$GATEWAY_PORT
+ExecStart=/usr/bin/python3 -I /opt/frostnote/deploy/vps/qoin-gateway.py --node-port $NODE_PORT --listen 127.0.0.1:$GATEWAY_PORT --albums /var/lib/qoin/albums
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes
@@ -100,6 +101,31 @@ ProtectHome=yes
 PrivateTmp=yes
 [Install]
 WantedBy=multi-user.target
+EOF
+
+# Daily album: at 03:14 Eastern, freeze each finished day's blocks.
+cat > /etc/systemd/system/qoin-album.service <<EOF
+[Unit]
+Description=Publish finished QTST daily albums (Quantum Time Attack)
+After=qoin-node.service
+[Service]
+Type=oneshot
+User=qoin
+ExecStart=/usr/bin/python3 -I /opt/frostnote/deploy/vps/qoin-album.py --node-port $NODE_PORT --data /var/lib/qoin/data --out /var/lib/qoin/albums
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/qoin/albums
+PrivateTmp=yes
+EOF
+cat > /etc/systemd/system/qoin-album.timer <<EOF
+[Unit]
+Description=QTST daily album at 03:14 Eastern
+[Timer]
+OnCalendar=*-*-* 03:14:00 America/New_York
+Persistent=true
+[Install]
+WantedBy=timers.target
 EOF
 
 install -d -m 755 /var/www/icelynx
@@ -121,7 +147,7 @@ EOF
 fi
 
 systemctl daemon-reload
-systemctl enable --now qoin-node qoin-gateway
+systemctl enable --now qoin-node qoin-gateway qoin-album.timer
 systemctl reload caddy || systemctl restart caddy
 
 if ufw status 2>/dev/null | grep -q 'Status: active'; then
@@ -133,6 +159,7 @@ sleep 3
 echo "== check"
 curl -s "http://127.0.0.1:$GATEWAY_PORT/status" && echo
 echo "RPC:      https://$RPC_HOST/status"
+echo "Albums:   https://$RPC_HOST/albums (first one at the next 03:14 Eastern)"
 [[ -n $SEE_HOST ]] && echo "IceLynx:  https://$SEE_HOST"
 if [[ $WEAVERS == 1 ]]; then
   echo "Weavers:  QOIN_NODE_HOST=<this server's IP> QOIN_WALLET=<wallet file> frostweaver $NODE_PORT <your lock> 1"

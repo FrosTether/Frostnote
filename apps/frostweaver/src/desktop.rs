@@ -58,6 +58,7 @@ struct Job {
     limit: i32,
 }
 enum Event {
+    Template(Hash),
     Phase(Hash, bool, u32, bool),
     Hash,
     Accepted(String),
@@ -82,6 +83,7 @@ impl Job {
                 return Err("Template changed".into());
             }
             if self.net == qoin_consensus::qtst() {
+                events.send(Event::Template(b.h.prev_block_id)).map_err(err)?;
                 let line = phase::run(self.port, b, &mut worker, self.delay, |tick| {
                     if stop.load(Ordering::Relaxed) {
                         return Err("Stopped. No payout for this unfinished round.".into());
@@ -128,6 +130,100 @@ impl Job {
         Ok("Job complete".into())
     }
 }
+// A regular dodecahedron: twenty vertices, twelve pentagonal faces.
+const DODECA_VERTICES: [[f32; 3]; 20] = [
+    [-1.0000000, -1.0000000, -1.0000000],
+    [-1.0000000, -1.0000000, 1.0000000],
+    [-1.0000000, 1.0000000, -1.0000000],
+    [-1.0000000, 1.0000000, 1.0000000],
+    [1.0000000, -1.0000000, -1.0000000],
+    [1.0000000, -1.0000000, 1.0000000],
+    [1.0000000, 1.0000000, -1.0000000],
+    [1.0000000, 1.0000000, 1.0000000],
+    [0.0000000, -0.6180340, -1.6180340],
+    [-0.6180340, -1.6180340, 0.0000000],
+    [-1.6180340, 0.0000000, -0.6180340],
+    [0.0000000, -0.6180340, 1.6180340],
+    [-0.6180340, 1.6180340, 0.0000000],
+    [-1.6180340, 0.0000000, 0.6180340],
+    [0.0000000, 0.6180340, -1.6180340],
+    [0.6180340, -1.6180340, 0.0000000],
+    [1.6180340, 0.0000000, -0.6180340],
+    [0.0000000, 0.6180340, 1.6180340],
+    [0.6180340, 1.6180340, 0.0000000],
+    [1.6180340, 0.0000000, 0.6180340],
+];
+const DODECA_FACES: [[usize; 5]; 12] = [
+    [1, 9, 0, 10, 13],
+    [14, 8, 0, 10, 2],
+    [4, 8, 0, 9, 15],
+    [17, 11, 1, 13, 3],
+    [15, 9, 1, 11, 5],
+    [13, 10, 2, 12, 3],
+    [18, 12, 2, 14, 6],
+    [18, 12, 3, 17, 7],
+    [5, 15, 4, 16, 19],
+    [14, 8, 4, 16, 6],
+    [17, 11, 5, 19, 7],
+    [19, 16, 6, 18, 7],
+];
+
+fn frost_solid(
+    p: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    angle: f32,
+    complete: usize,
+    color: Color32,
+) {
+    let (s, c) = angle.sin_cos();
+    let points = DODECA_VERTICES.map(|[x, y, z]| {
+        let rx = c * x + s * z;
+        let rz = -s * x + c * z;
+        let ry = 0.88 * y - 0.48 * rz;
+        center + Vec2::new(rx, ry) * (radius / 1.75)
+    });
+    for (i, face) in DODECA_FACES.iter().enumerate() {
+        let mut outline: Vec<_> = face.iter().map(|&j| points[j]).collect();
+        outline.push(points[face[0]]);
+        let visible = i < complete;
+        p.add(egui::Shape::line(
+            outline,
+            Stroke::new(
+                if visible { 1.7 } else { 0.6 },
+                if visible { color } else { Color32::from_gray(32) },
+            ),
+        ));
+    }
+    for pt in points {
+        p.circle_filled(pt, 1.7, color.gamma_multiply(0.7));
+    }
+}
+
+fn frost_closing_faces(ms: u32) -> usize {
+    if ms < 296_000 {
+        8
+    } else {
+        (8 + ((ms - 296_000) / 1000) as usize).min(12)
+    }
+}
+
+#[test]
+fn dodecahedron_closes_in_frostsync_window() {
+    let mut edges = std::collections::BTreeSet::new();
+    for face in DODECA_FACES {
+        for i in 0..5 {
+            let a = face[i];
+            let b = face[(i + 1) % 5];
+            edges.insert((a.min(b), a.max(b)));
+        }
+    }
+    assert_eq!(edges.len(), 30);
+    assert_eq!(frost_closing_faces(296_000), 8);
+    assert_eq!(frost_closing_faces(299_000), 11);
+    assert_eq!(frost_closing_faces(300_000), 12);
+}
+
 struct Desk {
     port: u16,
     peer: u16,
@@ -137,6 +233,7 @@ struct Desk {
     tip: Hash,
     issued: String,
     live: Option<(Hash, bool, u32, bool, Instant)>,
+    live_parent: Option<Hash>,
     file: String,
     backup: String,
     handle: String,
@@ -184,6 +281,7 @@ impl Desk {
             tip: [0; 32],
             issued: String::new(),
             live: None,
+            live_parent: None,
             file: "qdev-a.wallet".into(),
             backup: "qdev-a.backup".into(),
             handle: String::new(),
@@ -414,6 +512,69 @@ impl Desk {
             Ok(format!("Saved {name}"))
         }
     }
+    fn tangle(&self, ui: &mut egui::Ui) {
+        let (r, p) = ui.allocate_painter(
+            Vec2::new(ui.available_width(), 218.),
+            egui::Sense::hover(),
+        );
+        let rect = r.rect;
+        p.rect_filled(rect, 8., PANEL);
+        let gold = Color32::from_rgb(255, 194, 74);
+        let live = self.live.filter(|_| self.tab == 0);
+        let (parent, ms, accepted) = if let Some((_, second, sec, _, instant)) = live {
+            (
+                self.live_parent.filter(|id| *id != self.net),
+                (if second { 150_000 } else { 0 })
+                    + sec * 1000
+                    + instant.elapsed().as_millis().min(1000) as u32,
+                false,
+            )
+        } else if let Some(b) = &self.selected {
+            ((b.h.height > 0).then_some(b.h.prev_block_id), 300_000, true)
+        } else {
+            p.text(rect.center(), egui::Align2::CENTER_CENTER,
+                "FROST TANGLE  /  Awaiting first track",
+                egui::FontId::monospace(13.), CYAN);
+            return;
+        };
+        let radius = (rect.width() * 0.16).min(65.);
+        let mid = rect.center();
+        let left = mid - Vec2::new(rect.width() * 0.24, 0.);
+        let right = if parent.is_some() {
+            mid + Vec2::new(rect.width() * 0.24, 0.)
+        } else {
+            mid
+        };
+        let angle = (ms as f32 / 1000.) * 0.22;
+        if let Some(id) = parent {
+            frost_solid(&p, left, radius, angle, 12, CYAN);
+            let a = left + Vec2::new(radius, 0.);
+            let b = right - Vec2::new(radius, 0.);
+            let progress = if accepted { 1. } else { (ms as f32 / 4000.).min(1.) };
+            p.line_segment([a, b], Stroke::new(1., Color32::from_gray(45)));
+            p.line_segment([a, a.lerp(b, progress)], Stroke::new(2., gold));
+            p.circle_filled(a.lerp(b, progress), 3., gold);
+            p.text(left + Vec2::new(0., 83.), egui::Align2::CENTER_CENTER,
+                format!("PARENT {}", short(&hex::encode(id))),
+                egui::FontId::monospace(10.), CYAN);
+        }
+        let closing = ms >= 296_000;
+        frost_solid(&p, right, radius, angle, frost_closing_faces(ms),
+            if closing { gold } else { CYAN });
+        if closing {
+            let progress = ((ms - 296_000) as f32 / 4000.).min(1.);
+            let a = right + Vec2::new(radius, 0.);
+            let b = Pos2::new(rect.right() - 8., a.y);
+            p.line_segment([a, a.lerp(b, progress)], Stroke::new(2., gold));
+            p.text(right + Vec2::new(0., -83.), egui::Align2::CENTER_CENTER,
+                if accepted { "SEALED" } else { "FROSTSYNC / CLOSING" },
+                egui::FontId::monospace(11.), gold);
+        }
+        p.text(right + Vec2::new(0., 83.), egui::Align2::CENTER_CENTER,
+            if accepted { "STORED TRACK" } else { "CANDIDATE / NOT ACCEPTED" },
+            egui::FontId::monospace(10.), CYAN);
+    }
+
     fn plot(&self, ui: &mut egui::Ui) {
         let (r, p) =
             ui.allocate_painter(Vec2::new(ui.available_width(), 210.), egui::Sense::hover());
@@ -513,6 +674,7 @@ impl Desk {
             self.seconds = self.start.elapsed().as_secs_f64();
             while let Ok(event) = rx.try_recv() {
                 match event {
+                    Event::Template(parent) => self.live_parent = Some(parent),
                     Event::Phase(seed, second, sec, solved) => {
                         self.live = Some((seed, second, sec, solved, Instant::now()));
                         self.notice = if second && solved {
@@ -531,6 +693,7 @@ impl Desk {
                     }
                     Event::End(res) => {
                         self.live = None;
+                        self.live_parent = None;
                         if matches!(&res,Err(s) if s.starts_with("Rejected")) {
                             self.rejected += 1
                         }
@@ -561,7 +724,7 @@ impl eframe::App for Desk {
 }
 impl Desk {
     fn render(&mut self, ctx: &egui::Context) {
-        ctx.request_repaint_after(Duration::from_millis(100));
+        ctx.request_repaint_after(Duration::from_millis(33));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(22)).show(ctx,|ui|{
  ui.spacing_mut().item_spacing=Vec2::new(12.,10.);
  ui.horizontal(|ui|{
@@ -590,7 +753,7 @@ impl Desk {
  }
  }
  ui.colored_label(CYAN,&self.notice);
- if self.tab!=1{self.plot(ui)}
+ if self.tab!=1{self.tangle(ui);self.plot(ui)}
  match self.tab{
  0=>{
  ui.horizontal_wrapped(|ui|{

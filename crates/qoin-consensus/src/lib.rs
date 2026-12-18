@@ -1,6 +1,11 @@
 //! QDEV and private QTST. One optional spend per block. All amounts are atoms.
 use qoin_crypto::{check, lock, public, sign, Secret, ML};
 use qoin_pow::{decode, encode, Worker, BITS, FLOOR, START};
+pub use qoin_primitives::mainnet_id;
+pub use qoin_pow::Worker as Verifier;
+pub fn phased(net: Hash) -> bool {
+    net == qtst() || net == mainnet_id()
+}
 pub use qoin_pow::{qtst, work};
 use qoin_primitives::asert::{next_asert_target, U256};
 use qoin_primitives::{hash, header::*, monetary::*, Hash};
@@ -75,8 +80,8 @@ impl Payment {
         amount: u64,
         fee: u64,
     ) -> R<Self> {
-        if *net == qtst() {
-            return Err("QTST needs a block anchor");
+        if phased(*net) {
+            return Err("network needs a block anchor");
         }
         Self::signed(net, sk, input, recipient, amount, fee, None)
     }
@@ -92,6 +97,14 @@ impl Payment {
             return Err("empty anchor");
         }
         Self::signed(&qtst(), sk, input, recipient, amount, fee, Some(anchor))
+    }
+    pub fn spend_mainnet(anchor:Hash,sk:&Secret,input:Hash,to:Hash,amount:u64,fee:u64)->R<Self>{
+        if anchor==EMPTY || input==EMPTY || to==EMPTY || amount==0 {return Err("invalid spend")}
+        Self::signed(&mainnet_id(),sk,input,to,amount,fee,Some(anchor))
+    }
+    pub fn verify_spend_signature(&self,net:&Hash,owner:Hash)->R<()>{
+        if self.input==EMPTY || self.anchor.is_none() || self.recipient==EMPTY || self.amount==0 || lock(ML,&self.key)?!=owner { return Err("invalid spend or owner"); }
+        check(ML,&self.key,&self.message(net),&self.sig)
     }
     fn signed(
         net: &Hash,
@@ -182,7 +195,7 @@ impl Block {
             &self.h.to_bytes()[..],
             &self.miner,
             &self.payout.to_le_bytes(),
-            if self.h.magic == TESTNET_MAGIC {
+            if matches!(self.h.magic, TESTNET_MAGIC | MAINNET_MAGIC) {
                 &self.salt[..]
             } else {
                 &[]
@@ -195,7 +208,7 @@ impl Block {
         let raw = take::<104>(&mut b)?;
         let h = TapeAHeader::parse(
             &raw,
-            if raw[..4] == TESTNET_MAGIC {
+            if raw[..4] == MAINNET_MAGIC { MAINNET_MAGIC } else if raw[..4] == TESTNET_MAGIC {
                 TESTNET_MAGIC
             } else {
                 DEV_MAGIC
@@ -204,7 +217,7 @@ impl Block {
         .ok_or("bad header")?;
         let miner = take(&mut b)?;
         let payout = u64::from_le_bytes(take(&mut b)?);
-        let salt = if h.magic == TESTNET_MAGIC {
+        let salt = if matches!(h.magic, TESTNET_MAGIC | MAINNET_MAGIC) {
             take(&mut b)?
         } else {
             EMPTY
@@ -232,23 +245,29 @@ impl Block {
             &self.payout.to_le_bytes(),
         ])
     }
+    pub fn wave_network(&self) -> Hash {
+        if self.h.magic == MAINNET_MAGIC { mainnet_id() } else { qtst() }
+    }
+    fn wave_domain(&self) -> &'static [u8] {
+        if self.h.magic == MAINNET_MAGIC { b"QOIN_PART_A_V4" } else { b"QTST_PART_A_V4" }
+    }
     pub fn wave_seed(&self) -> Hash {
-        if self.h.magic != TESTNET_MAGIC {
+        if self.h.magic == DEV_MAGIC {
             return self.h.block_id();
         }
         hash(&[
-            b"QTST_WAVE_V4",
-            &qtst(),
+            if self.h.magic == MAINNET_MAGIC { b"QOIN_WAVE_V4" } else { b"QTST_WAVE_V4" },
+            &self.wave_network(),
             &self.h.prev_block_id,
             &self.h.height.to_le_bytes(),
             &self.h.timestamp.to_le_bytes(),
             &self.h.compact_target_u64.to_le_bytes(),
-            &self.base_root(&qtst()),
+            &self.base_root(&self.wave_network()),
         ])
     }
     pub fn seal(&mut self, salt: Hash, digest: Hash) {
         self.salt = salt;
-        self.h.tx_merkle_root = hash(&[b"QTST_PART_A_V4", &self.wave_seed(), &digest, &salt]);
+        self.h.tx_merkle_root = hash(&[self.wave_domain(), &self.wave_seed(), &digest, &salt]);
     }
     fn root(&self, net: &Hash) -> Hash {
         if self.salt == EMPTY {
@@ -256,7 +275,7 @@ impl Block {
         }
         let seed = self.wave_seed();
         hash(&[
-            b"QTST_PART_A_V4",
+            self.wave_domain(),
             &seed,
             &qoin_primitives::tape_b::WaveHalf::full(seed, false),
             &self.salt,
@@ -305,14 +324,14 @@ impl State {
         }
     }
     fn magic(&self) -> [u8; 4] {
-        if self.net == qtst() {
+        if self.net == mainnet_id() { MAINNET_MAGIC } else if self.net == qtst() {
             TESTNET_MAGIC
         } else {
             DEV_MAGIC
         }
     }
     pub fn bits(&self) -> R<u64> {
-        if self.net != qtst() {
+        if !phased(self.net) {
             return Ok(BITS);
         }
         if self.next < 2 {
@@ -345,7 +364,7 @@ impl State {
                 _ => Err("expired or wrong spend anchor"),
             };
         }
-        match (self.net == qtst(), t.anchor) {
+        match (phased(self.net), t.anchor) {
             (true, Some(a)) if a != EMPTY && self.recent.contains(&a) => Ok(()),
             (false, None) => Ok(()),
             _ => Err("expired or wrong spend anchor"),
@@ -366,8 +385,8 @@ impl State {
         Ok(reg)
     }
     fn check_spacing(&self, time: u64) -> R<()> {
-        if self.net == qtst() && self.next > 0 && time.saturating_sub(self.timestamp) < 300 {
-            return Err("QTST requires 300 seconds between rewards");
+        if phased(self.net) && self.next > 0 && time.saturating_sub(self.timestamp) < 300 {
+            return Err("network requires 300 seconds between rewards");
         }
         Ok(())
     }
@@ -376,7 +395,8 @@ impl State {
             self.available(t)?;
         }
         self.check_spacing(timestamp)?;
-        let payout = block_subsidy_atoms(self.next)
+        if self.net == mainnet_id() && self.next == 0 && tx.is_some() { return Err("genesis transaction"); }
+        let payout = self.subsidy()
             .checked_add(tx.as_ref().map_or(0, |t| t.fee))
             .ok_or("fee overflow")?;
         let mut b = Block {
@@ -418,6 +438,9 @@ impl State {
         }
         Ok(())
     }
+    fn subsidy(&self) -> u64 {
+        if self.net == mainnet_id() { mainnet::block_subsidy_atoms(self.next) } else { block_subsidy_atoms(self.next) }
+    }
     fn transition(&self, b: &Block) -> R<Self> {
         let h = &b.h;
         self.check_spacing(h.timestamp)?;
@@ -433,8 +456,8 @@ impl State {
             return Err("header or Merkle mismatch");
         }
         let fees = b.tx.as_ref().map_or(0, |t| t.fee);
-        let subsidy = block_subsidy_atoms(self.next);
-        if !validate_outputs(self.next, fees, &[b.payout])
+        let subsidy = self.subsidy();
+        if (self.net != mainnet_id() && !validate_outputs(self.next, fees, &[b.payout]))
             || subsidy.checked_add(fees) != Some(b.payout)
         {
             return Err("coinbase mismatch");
@@ -474,15 +497,16 @@ impl State {
                 b.miner,
                 b.payout,
                 self.next
-                    .checked_add(COINBASE_MATURITY)
+                    .checked_add(if self.net == mainnet_id() { mainnet::COINBASE_MATURITY } else { COINBASE_MATURITY })
                     .ok_or("height overflow")?,
             )?
         }
-        next.issued = self
-            .issued
-            .checked_add(subsidy)
-            .filter(|v| *v <= MAX_SUPPLY_ATOMS)
-            .ok_or("supply")?;
+        next.issued = if self.net == mainnet_id() {
+            if self.next == 0 && b.tx.is_some() { return Err("genesis transaction"); }
+            mainnet::issued_after_coinbase(self.next, fees, b.payout, self.issued)
+        } else {
+            self.issued.checked_add(subsidy).filter(|v| *v <= MAX_SUPPLY_ATOMS)
+        }.ok_or("supply")?;
         if next
             .coins
             .values()
@@ -506,6 +530,7 @@ impl State {
         Ok(next)
     }
     pub fn verify(&self, b: &Block, worker: &mut Worker) -> R<Self> {
+        if self.net == mainnet_id() && b.salt == EMPTY { return Err("unsealed QOIN challenge"); }
         if self.net == qtst() && b.salt == EMPTY {
             return Err("unsealed QTST challenge");
         }

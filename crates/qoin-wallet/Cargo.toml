@@ -19,3 +19,6 @@ zeroize_derive = "=1.4.2"
 
 [features]
 mobile = []
+
+[lib]
+crate-type = ["rlib", "staticlib"]

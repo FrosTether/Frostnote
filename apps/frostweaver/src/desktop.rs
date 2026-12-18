@@ -802,6 +802,10 @@ impl Desk {
  ui.label("RandomX v2   /   CPU light mode   /   one worker");
  }
  1=>{
+ ui.label("Running Frost-Qore or IceLynx, relaying blocks or hosting Soundforms earns nothing. No balance, privileges or future rewards. Only accepted mining earns the normal reward.");
+ if ui.button("Import FrostMint backup").clicked(){
+ self.notice=std::env::current_exe().and_then(|exe|std::process::Command::new("python3").arg(exe.with_file_name("qoinlocker-ui.py")).arg("--import").spawn()).map(|_|"Review your backup in QoinLocker RC".to_string()).unwrap_or_else(|e|e.to_string());
+ }
  ui.label("Local encrypted wallet files. Use a fresh filename to create or restore.");
  ui.horizontal(|ui|{ui.label("Wallet");ui.text_edit_singleline(&mut self.file);ui.label("Backup");ui.text_edit_singleline(&mut self.backup);});
  ui.horizontal(|ui|{

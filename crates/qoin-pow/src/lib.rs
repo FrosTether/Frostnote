@@ -116,7 +116,7 @@ impl Worker {
             .calculate(&[DOMAIN, &h.to_bytes()].concat()))
     }
     pub fn valid(&mut self, h: &TapeAHeader, network: &Hash) -> Result<bool, &'static str> {
-        let bound = if *network == qtst() {
+        let bound = if *network == qtst() || *network == qoin_primitives::mainnet_id() {
             decode(h.compact_target_u64)
         } else {
             target(h.compact_target_u64)

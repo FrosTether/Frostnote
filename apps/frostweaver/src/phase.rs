@@ -1,4 +1,4 @@
-use qoin_consensus::{qtst, Block, EMPTY};
+use qoin_consensus::{Block, EMPTY};
 use qoin_p2p::rpc;
 use qoin_pow::Worker;
 use qoin_primitives::{tape_b::WaveHalf, Hash};
@@ -32,7 +32,7 @@ pub fn run(
             while Instant::now() < deadline {
                 update(Tick::Check)?;
                 if second && !solved && Instant::now() >= next_hash {
-                    solved = worker.valid(&block.h, &qtst())?;
+                    solved = worker.valid(&block.h, &block.wave_network())?;
                     update(Tick::Hash)?;
                     if !solved {
                         block.h.nonce = block.h.nonce.checked_add(1).ok_or("nonce exhausted")?;

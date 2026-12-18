@@ -6,7 +6,35 @@ use std::{env, path::Path};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<_> = env::args().collect();
     let v: Vec<_> = a.iter().skip(1).map(String::as_str).collect();
+    use qoin_wallet::frostmint as fm;
+    use std::io::Read;
+    let read_rc=|path:&str| -> std::io::Result<Vec<u8>> {
+        let mut b=Vec::new();
+        std::fs::File::open(path)?.take((fm::SIZE+1) as u64).read_to_end(&mut b)?;
+        Ok(b)
+    };
     match v.as_slice(){
+ ["rc-new",out]=>{
+ let (id,encrypted)=fm::export_new(password()?.as_bytes())?;
+ save(Path::new(out),&encrypted)?;
+ println!("{}",hex::encode(id));
+ }
+ ["rc-preview",src] | ["rc-import",src,_,_]=>{
+ let b=read_rc(src)?;
+ if b.starts_with(b"FMPROT01"){return Err("FMPROT01 prototype cannot be imported on mainnet".into())}
+ let id=hex::encode(fm::inspect(&b,password()?.as_bytes())?);
+ if v.len()==4 {
+ if id!=v[2]{return Err("receive ID changed".into())}
+ save(Path::new(v[3]),&b)?;
+ }
+ println!("{id}");
+ }
+ ["rc-sign",src,anchor,input,to,amount,fee,out]=>{
+ let sk=fm::open(&read_rc(src)?,password()?.as_bytes())?;
+ let tx=Payment::spend_mainnet(parse_hash(anchor)?,&sk,parse_hash(input)?,parse_hash(to)?,amount.parse()?,fee.parse()?)?;
+ save(Path::new(out),&tx.bytes())?;
+ }
+
  ["resolve",port,name]=>{
  qoin_consensus::name_code(name)?;
  println!("{}",rpc(port.parse()?,&format!("resolve {name}"))?);

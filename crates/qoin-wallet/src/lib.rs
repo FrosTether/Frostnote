@@ -201,3 +201,5 @@ pub fn recover_named(src: &Path, dst: &Path, p: &[u8]) -> R<(Hash, String)> {
 
 #[cfg(feature = "mobile")]
 mod mobile;
+
+pub mod frostmint;

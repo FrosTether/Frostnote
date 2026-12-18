@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if b.miner != miner || b.tx.as_ref().map_or("-".into(), |t| hex::encode(t.bytes())) != tx {
             return Err("template mismatch".into());
         }
-        if net == qoin_consensus::qtst() {
+        if qoin_consensus::phased(net) {
             let result = phase::run(port, b, &mut w, rest, |tick| {
                 match tick {
                     phase::Tick::Phase(seed, second, sec, solved) if sec % 15 == 0 => println!(
@@ -55,7 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Ok(())
             })?;
-            println!("QTST {result} hashes={hashes}");
+            println!("{} {result} hashes={hashes}",status.split_whitespace().next().unwrap());
             continue;
         }
         loop {

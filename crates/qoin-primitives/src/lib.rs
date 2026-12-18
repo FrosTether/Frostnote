@@ -12,3 +12,7 @@ pub fn hash(parts: &[&[u8]]) -> Hash {
     }
     h.finalize().into()
 }
+
+pub fn mainnet_id() -> Hash {
+    hash(&[b"QOIN/mainnet/WAVEnote-v2/1337013370/3300000008241991/596364/758379/1000000/73/300/172800/0101"])
+}

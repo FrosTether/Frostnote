@@ -16,7 +16,7 @@ src=$(cd "$(dirname "$0")/../.." && pwd)
 NODE_PORT=${NODE_PORT:-18731}
 GATEWAY_PORT=${GATEWAY_PORT:-8787}
 RPC_HOST=${RPC_HOST:-rpc.finux.tech}
-SEE_HOST=${SEE_HOST:-see.finux.tech}
+SEE_HOST=${SEE_HOST:-}   # see.finux.tech is served by the Cloudflare Worker in deploy/cloudflare
 WEAVERS=${WEAVERS:-0}
 
 for p in 80 443 "$NODE_PORT" "$GATEWAY_PORT"; do
@@ -109,6 +109,8 @@ $RPC_HOST {
     encode gzip
     reverse_proxy 127.0.0.1:$GATEWAY_PORT
 }
+EOF
+if [[ -n $SEE_HOST ]]; then cat >> /etc/caddy/Caddyfile <<EOF
 $SEE_HOST {
     encode gzip
     root * /var/www/icelynx
@@ -116,6 +118,7 @@ $SEE_HOST {
     header Content-Security-Policy "default-src 'self'; connect-src https://$RPC_HOST; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:"
 }
 EOF
+fi
 
 systemctl daemon-reload
 systemctl enable --now qoin-node qoin-gateway
@@ -130,7 +133,7 @@ sleep 3
 echo "== check"
 curl -s "http://127.0.0.1:$GATEWAY_PORT/status" && echo
 echo "RPC:      https://$RPC_HOST/status"
-echo "IceLynx:  https://$SEE_HOST"
+[[ -n $SEE_HOST ]] && echo "IceLynx:  https://$SEE_HOST"
 if [[ $WEAVERS == 1 ]]; then
   echo "Weavers:  QOIN_NODE_HOST=<this server's IP> QOIN_WALLET=<wallet file> frostweaver $NODE_PORT <your lock> 1"
 else

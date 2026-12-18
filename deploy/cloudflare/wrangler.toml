@@ -1,0 +1,14 @@
+name = "finux-icelynx"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+# Takes see.finux.tech over from the finux-icelynx-demo Worker.
+# The demo Worker itself is left in place.
+routes = [{ pattern = "see.finux.tech", custom_domain = true }]
+
+# Import the page as a string.
+[[rules]]
+type = "Text"
+globs = ["**/*.html"]
+fallthrough = false

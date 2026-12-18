@@ -6,18 +6,17 @@ QTST v3 is a zero-value development network. These files put it on one VPS:
 | --- | --- | --- |
 | `qoin-node` | VPS, port 18731 | The chain. Loopback only unless `WEAVERS=1`. |
 | `qoin-gateway.py` | VPS, behind Caddy | `https://rpc.finux.tech`: read-only JSON. Never forwards template, seal, finish, submit, balance or coins. |
-| `icelynx-web/` | `https://see.finux.tech` | IceLynx viewer. Polls the RPC, finds active QoinWeavers and follows them. Shows nothing when the feed is offline. |
+| `icelynx-web/` | `https://see.finux.tech` (Cloudflare Worker in `deploy/cloudflare`) | IceLynx viewer. Polls the RPC, finds active QoinWeavers and follows them. Shows nothing when the feed is offline. |
 
 ## 1. DNS (Cloudflare, finux.tech zone)
 
-Add two records, both **DNS only** (grey cloud) so Caddy can get certificates and weavers can reach port 18731:
+One record, **DNS only** (grey cloud), so Caddy can get a certificate and weavers can reach port 18731. Added 2026-12-18:
 
 | Type | Name | Content |
 | --- | --- | --- |
 | A | `rpc` | `149.28.63.221` |
-| A | `see` | `149.28.63.221` |
 
-After the certificates are issued you can switch `see` to Proxied with SSL mode **Full (strict)**. Keep `rpc` grey if weavers connect to `rpc.finux.tech:18731`, because Cloudflare's proxy does not carry that port.
+Keep `rpc` grey, because Cloudflare's proxy does not carry port 18731. `see.finux.tech` is a Workers custom domain: run `npx wrangler deploy` in `deploy/cloudflare`.
 
 ## 2. Server
 

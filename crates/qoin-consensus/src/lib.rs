@@ -697,6 +697,7 @@ pub mod resonance {
     pub const WITNESS_SECONDS: u32 = 4;
     pub const TUNERS_HZ: [u64; 4] = [432, 528, 777, 888];
     pub const STAGES: usize = 3;
+    pub const NOISE_PEAK: i32 = 2048;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct ResonanceState {
@@ -739,13 +740,61 @@ pub mod resonance {
         })
     }
 
+    /// Public deterministic audio PRNG; never use it for cryptographic keys.
+    struct FrostNoise {
+        rng: u64,
+        rows: [i32; 12],
+        frame: u32,
+        brown: i32,
+    }
+
+    impl FrostNoise {
+        fn white(&mut self) -> i32 {
+            self.rng = self.rng.wrapping_add(0x9e3779b97f4a7c15);
+            let mut z = self.rng;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+            z ^= z >> 31;
+            i32::from((z >> 48) as i16)
+        }
+
+        fn new(seed: &Hash) -> Self {
+            let mut noise = Self {
+                rng: u64::from_le_bytes(seed[..8].try_into().unwrap()),
+                rows: [0; 12],
+                frame: 0,
+                brown: 0,
+            };
+            for i in 0..noise.rows.len() {
+                noise.rows[i] = noise.white();
+            }
+            noise
+        }
+
+        fn next(&mut self) -> i32 {
+            self.frame += 1;
+            // Octave-spaced sample-and-hold rows approximate pink noise.
+            let row = self.frame.trailing_zeros() as usize;
+            if row < self.rows.len() {
+                self.rows[row] = self.white();
+            }
+            let pink = (self.rows.iter().sum::<i32>() + self.white()) / 4;
+            // Bounded leaky integration approximates brown noise above
+            // its low-frequency knee, without unbounded DC drift.
+            let white = self.white();
+            self.brown += (white - self.brown) / 64;
+            ((pink + 4 * self.brown) / 16).clamp(-NOISE_PEAK, NOISE_PEAK)
+        }
+    }
+
     /// Separate witness PCM: does not alter canonical block audio or FrostSync.
     pub fn pcm(v: &Voice, block: &Hash, challenge: &Hash) -> Vec<u8> {
-        let seed = hash(&[b"QOIN_WITNESS_PCM_V2", &v.id, block, challenge]);
+        let seed = hash(&[b"QOIN_WITNESS_PCM_V3", &v.id, block, challenge]);
         let mut l = u32::from_le_bytes(seed[..4].try_into().unwrap());
         let mut r = u32::from_le_bytes(seed[4..8].try_into().unwrap());
         let mut t = u32::from_le_bytes(seed[8..12].try_into().unwrap());
         let it = phase_increment_48k(v.tuner_nhz);
+        let mut noise = FrostNoise::new(&hash(&[b"QOIN_FROSTNOISE_V1", &seed]));
         let frames = (WITNESS_SECONDS * SAMPLE_RATE) as usize;
         let mut bytes = Vec::with_capacity(frames * 4);
         for state in &v.states {
@@ -755,9 +804,10 @@ pub mod resonance {
                 // Phase accumulators survive stage changes. The common-mode
                 // tuner has one eighth gain, leaving ample PCM headroom.
                 let tune = i32::from(synth_sample_i16(t, &Q_LUT));
+                let texture = noise.next();
                 for phase in [l, r] {
                     let primary = i32::from(synth_sample_i16(phase, &Q_LUT));
-                    let sample = ((6 * primary + tune) >> 3) as i16;
+                    let sample = (((6 * primary + tune) >> 3) + texture) as i16;
                     bytes.extend_from_slice(&sample.to_le_bytes());
                 }
                 l = l.wrapping_add(il);
@@ -770,7 +820,7 @@ pub mod resonance {
 
     fn message(network: &Hash, block: &Hash, challenge: &Hash, id: &Hash, digest: &Hash) -> Hash {
         hash(&[
-            b"QOIN_WITNESS_RECEIPT_V2",
+            b"QOIN_WITNESS_RECEIPT_V3",
             network,
             block,
             challenge,
@@ -833,6 +883,23 @@ pub mod resonance {
         use super::*;
 
         #[test]
+        fn frostnoise_is_bounded_reproducible_and_seeded() {
+            let mut a = FrostNoise::new(&[1; 32]);
+            let mut b = FrostNoise::new(&[1; 32]);
+            let mut c = FrostNoise::new(&[2; 32]);
+            let mut distinct = false;
+            let mut nonzero = false;
+            for _ in 0..192_000 {
+                let x = a.next();
+                assert_eq!(x, b.next());
+                assert!(x.abs() <= NOISE_PEAK);
+                distinct |= x != c.next();
+                nonzero |= x != 0;
+            }
+            assert!(distinct && nonzero);
+        }
+
+        #[test]
         fn signed_voice_is_bound_to_network_block_and_challenge() {
             let net = [1; 32];
             let block = [2; 32];
@@ -849,7 +916,7 @@ pub mod resonance {
                 assert!(OFFSETS_NHZ.contains(&state.offset_nhz));
             }
             assert!(audio.chunks_exact(2).all(|s| {
-                i32::from(i16::from_le_bytes([s[0], s[1]])).abs() <= 21_504
+                i32::from(i16::from_le_bytes([s[0], s[1]])).abs() <= 21_504 + NOISE_PEAK
             }));
             let mut retuned = v.clone();
             retuned.tuner_nhz = if v.tuner_nhz == 432_000_000_000 {

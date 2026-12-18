@@ -676,3 +676,154 @@ fn registry_is_signed_and_follows_chain_state() {
         .template([5; 32], Some(t), s.timestamp)
         .is_err());
 }
+
+
+/// Optional device witness. Never an issuance authority or proof of humanity.
+pub mod resonance {
+    use qoin_crypto::{check, public, sign, ML};
+    use qoin_primitives::{
+        hash,
+        q_lut::Q_LUT,
+        tape_b::{phase_increment_48k, synth_sample_i16, SAMPLE_RATE, SOLFEGGIO_HZ},
+        Hash,
+    };
+
+    pub const OFFSETS_NHZ: [u64; 4] = [
+        4_000_000_000,
+        7_830_000_000,
+        10_100_000_000,
+        11_110_000_000,
+    ];
+    pub const WITNESS_SECONDS: u32 = 4;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Voice {
+        pub id: Hash,
+        pub carrier_nhz: u64,
+        pub offset_nhz: u64,
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct Receipt {
+        pub public_key: Vec<u8>,
+        pub pcm_digest: Hash,
+        pub signature: Vec<u8>,
+    }
+
+    pub fn voice(network: &Hash, pk: &[u8]) -> Result<Voice, &'static str> {
+        if pk.len() != 1952 {
+            return Err("invalid witness public key length");
+        }
+        let id = hash(&[b"QOIN_WITNESS_ID_V1", network, pk]);
+        Ok(Voice {
+            id,
+            carrier_nhz: SOLFEGGIO_HZ[usize::from(id[0]) % 9] * 1_000_000_000,
+            offset_nhz: OFFSETS_NHZ[usize::from(id[1]) % 4],
+        })
+    }
+
+    /// Separate witness PCM: does not alter canonical block audio or FrostSync.
+    pub fn pcm(v: &Voice, block: &Hash, challenge: &Hash) -> Vec<u8> {
+        let seed = hash(&[b"QOIN_WITNESS_PCM_V1", &v.id, block, challenge]);
+        let mut l = u32::from_le_bytes(seed[..4].try_into().unwrap());
+        let mut r = u32::from_le_bytes(seed[4..8].try_into().unwrap());
+        let il = phase_increment_48k(v.carrier_nhz);
+        let ir = phase_increment_48k(v.carrier_nhz + v.offset_nhz);
+        let mut bytes = Vec::with_capacity((WITNESS_SECONDS * SAMPLE_RATE * 4) as usize);
+        for _ in 0..WITNESS_SECONDS * SAMPLE_RATE {
+            bytes.extend_from_slice(&synth_sample_i16(l, &Q_LUT).to_le_bytes());
+            bytes.extend_from_slice(&synth_sample_i16(r, &Q_LUT).to_le_bytes());
+            l = l.wrapping_add(il);
+            r = r.wrapping_add(ir);
+        }
+        bytes
+    }
+
+    fn message(network: &Hash, block: &Hash, challenge: &Hash, id: &Hash, digest: &Hash) -> Hash {
+        hash(&[
+            b"QOIN_WITNESS_RECEIPT_V1",
+            network,
+            block,
+            challenge,
+            id,
+            digest,
+        ])
+    }
+
+    /// Use an independent observer key, not a wallet spend key.
+    pub fn attest(
+        network: &Hash,
+        block: &Hash,
+        challenge: &Hash,
+        observer_secret: &[u8],
+    ) -> Result<Receipt, &'static str> {
+        if *challenge == [0; 32] {
+            return Err("missing witness challenge");
+        }
+        let public_key = public(ML, observer_secret)?;
+        let v = voice(network, &public_key)?;
+        let pcm_digest = hash(&[&pcm(&v, block, challenge)]);
+        let signature = sign(
+            ML,
+            observer_secret,
+            &message(network, block, challenge, &v.id, &pcm_digest),
+        )?;
+        Ok(Receipt {
+            public_key,
+            pcm_digest,
+            signature,
+        })
+    }
+
+    /// Caller must supply a fresh, outstanding challenge and an independently
+    /// validated block, and consume the challenge after success.
+    pub fn verify(
+        network: &Hash,
+        block: &Hash,
+        challenge: &Hash,
+        receipt: &Receipt,
+    ) -> Result<Hash, &'static str> {
+        if *challenge == [0; 32] {
+            return Err("missing witness challenge");
+        }
+        let v = voice(network, &receipt.public_key)?;
+        check(
+            ML,
+            &receipt.public_key,
+            &message(network, block, challenge, &v.id, &receipt.pcm_digest),
+            &receipt.signature,
+        )?;
+        if hash(&[&pcm(&v, block, challenge)]) != receipt.pcm_digest {
+            return Err("witness PCM mismatch");
+        }
+        Ok(v.id)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn signed_voice_is_bound_to_network_block_and_challenge() {
+            let net = [1; 32];
+            let block = [2; 32];
+            let challenge = [3; 32];
+            let sk = qoin_crypto::create(ML).unwrap();
+            let receipt = attest(&net, &block, &challenge, &sk).unwrap();
+            let v = voice(&net, &receipt.public_key).unwrap();
+            assert_eq!(pcm(&v, &block, &challenge).len(), 768_000);
+            assert_eq!(verify(&net, &block, &challenge, &receipt), Ok(v.id));
+            assert!(verify(&[9; 32], &block, &challenge, &receipt).is_err());
+            assert!(verify(&net, &[9; 32], &challenge, &receipt).is_err());
+            assert!(verify(&net, &block, &[9; 32], &receipt).is_err());
+            assert!(attest(&net, &block, &[0; 32], &sk).is_err());
+            let mut altered = receipt.clone();
+            altered.pcm_digest[0] ^= 1;
+            assert!(verify(&net, &block, &challenge, &altered).is_err());
+            let other = qoin_crypto::create(ML).unwrap();
+            let second = attest(&net, &block, &challenge, &other).unwrap();
+            assert_ne!(v.id, verify(&net, &block, &challenge, &second).unwrap());
+            assert_ne!(receipt.pcm_digest, second.pcm_digest);
+        }
+    }
+}

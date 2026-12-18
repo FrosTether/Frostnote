@@ -171,13 +171,13 @@ impl Chain {
                 s.chainwork,
                 self.entries.len()
             )),
-            ["resolve", name] if s.net == qtst() => {
+            ["resolve", name] => {
                 qoin_consensus::name_code(name)?;
                 Ok(hex::encode(
                     s.names.get(*name).ok_or("name not registered")?,
                 ))
             }
-            ["handle", owner] if s.net == qtst() => {
+            ["handle", owner] => {
                 let id = parse_hash(owner)?;
                 Ok(s.names
                     .iter()

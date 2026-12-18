@@ -49,6 +49,10 @@ impl Payment {
     pub fn register(anchor: Hash, sk: &Secret, name: &str) -> R<Self> {
         Self::window(anchor, sk, EMPTY, name_code(name)?, 0, 0)
     }
+    pub fn register_network(net: &Hash, anchor: Hash, sk: &Secret, name: &str) -> R<Self> {
+        if *net == EMPTY || anchor == EMPTY { return Err("empty network or anchor"); }
+        Self::signed(net, sk, EMPTY, name_code(name)?, 0, 0, Some(anchor))
+    }
     pub fn registration(&self) -> R<Option<(String, Hash)>> {
         if self.input != EMPTY || self.anchor.is_none() {
             return Ok(None);
@@ -335,6 +339,12 @@ impl State {
         ))
     }
     fn window_ok(&self, t: &Payment) -> R<()> {
+        if t.input == EMPTY && t.anchor.is_some() {
+            return match t.anchor {
+                Some(a) if a != EMPTY && self.recent.contains(&a) => Ok(()),
+                _ => Err("expired or wrong spend anchor"),
+            };
+        }
         match (self.net == qtst(), t.anchor) {
             (true, Some(a)) if a != EMPTY && self.recent.contains(&a) => Ok(()),
             (false, None) => Ok(()),
@@ -344,6 +354,7 @@ impl State {
     fn available(&self, t: &Payment) -> R<Option<(String, Hash)>> {
         self.window_ok(t)?;
         let reg = t.registration()?;
+        if reg.is_some() { check(ML, &t.key, &t.message(&self.net), &t.sig)?; }
         if let Some((name, id)) = &reg {
             if self.names.contains_key(name) {
                 return Err("name already registered");
@@ -659,7 +670,7 @@ fn registry_is_signed_and_follows_chain_state() {
     let block = |p| s.template([5; 32], Some(p), s.timestamp).unwrap();
     let mut changed = t.clone();
     changed.recipient = name_code("other.qoin.me").unwrap();
-    assert_eq!(s.transition(&block(changed)), Err("invalid signature"));
+    assert_eq!(s.template([5; 32], Some(changed), s.timestamp).unwrap_err(), "invalid signature");
     let mut exploit = t.clone();
     exploit.fee = 1;
     assert!(s.template([5; 32], Some(exploit), s.timestamp).is_err());
@@ -939,4 +950,17 @@ pub mod resonance {
             assert_ne!(receipt.pcm_digest, second.pcm_digest);
         }
     }
+}
+
+#[test]
+fn registry_non_qtst_network_binding() {
+    let s = State::new([2; 32]);
+    let sk = qoin_crypto::create(ML).unwrap();
+    let t = Payment::register_network(&s.net, s.parent, &sk, "alice.qoin.me").unwrap();
+    let b = s.template([5; 32], Some(t.clone()), 1).unwrap();
+    let next = s.transition(&Block::parse(&b.bytes()).unwrap()).unwrap();
+    assert_eq!(next.names["alice.qoin.me"], lock(ML, &t.key).unwrap());
+    assert!(next.template([5; 32], Some(t), 2).is_err());
+    let wrong = Payment::register_network(&[3; 32], s.parent, &sk, "bob.qoin.me").unwrap();
+    assert!(s.template([5; 32], Some(wrong), 1).is_err());
 }

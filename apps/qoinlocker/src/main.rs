@@ -15,9 +15,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
  qoin_consensus::name_code(name)?;
  let status=rpc(port.parse()?,"status")?;
  let f:Vec<_>=status.split_whitespace().collect();
- if f.len()!=7 || f[0]!="QTST" || parse_hash(f[1])?!=qoin_consensus::qtst(){return Err("QTST required".into())}
+ if f.len()!=7 || !matches!(f[0],"QTST"|"QDEV"){return Err("unsupported node status".into())}
+ let net=parse_hash(f[1])?;
+ if (f[0]=="QTST") != (net==qoin_consensus::qtst()){return Err("network mismatch".into())}
  let sk=unlock(Path::new(path),password()?.as_bytes())?;
- let t=Payment::register(parse_hash(f[3])?,&sk,name)?;
+ let t=Payment::register_network(&net,parse_hash(f[3])?,&sk,name)?;
  save(Path::new(out),&t.bytes())?;
  eprintln!("Mine this signed registration within three blocks");
  println!("{}",hex::encode(address(&sk)?));

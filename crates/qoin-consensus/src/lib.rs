@@ -695,12 +695,20 @@ pub mod resonance {
         11_110_000_000,
     ];
     pub const WITNESS_SECONDS: u32 = 4;
+    pub const TUNERS_HZ: [u64; 4] = [432, 528, 777, 888];
+    pub const STAGES: usize = 3;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ResonanceState {
+        pub carrier_nhz: u64,
+        pub offset_nhz: u64,
+    }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Voice {
         pub id: Hash,
-        pub carrier_nhz: u64,
-        pub offset_nhz: u64,
+        pub states: [ResonanceState; STAGES],
+        pub tuner_nhz: u64,
     }
 
     #[derive(Debug, Clone)]
@@ -715,33 +723,54 @@ pub mod resonance {
             return Err("invalid witness public key length");
         }
         let id = hash(&[b"QOIN_WITNESS_ID_V1", network, pk]);
+        let profile = hash(&[b"QOIN_WITNESS_PROFILE_V2", &id]);
+        let states = std::array::from_fn(|i| {
+            let n = u16::from_le_bytes([profile[2 * i], profile[2 * i + 1]]);
+            let slot = usize::from(n) % 36;
+            ResonanceState {
+                carrier_nhz: SOLFEGGIO_HZ[slot / 4] * 1_000_000_000,
+                offset_nhz: OFFSETS_NHZ[slot % 4],
+            }
+        });
         Ok(Voice {
             id,
-            carrier_nhz: SOLFEGGIO_HZ[usize::from(id[0]) % 9] * 1_000_000_000,
-            offset_nhz: OFFSETS_NHZ[usize::from(id[1]) % 4],
+            states,
+            tuner_nhz: TUNERS_HZ[usize::from(profile[6]) % 4] * 1_000_000_000,
         })
     }
 
     /// Separate witness PCM: does not alter canonical block audio or FrostSync.
     pub fn pcm(v: &Voice, block: &Hash, challenge: &Hash) -> Vec<u8> {
-        let seed = hash(&[b"QOIN_WITNESS_PCM_V1", &v.id, block, challenge]);
+        let seed = hash(&[b"QOIN_WITNESS_PCM_V2", &v.id, block, challenge]);
         let mut l = u32::from_le_bytes(seed[..4].try_into().unwrap());
         let mut r = u32::from_le_bytes(seed[4..8].try_into().unwrap());
-        let il = phase_increment_48k(v.carrier_nhz);
-        let ir = phase_increment_48k(v.carrier_nhz + v.offset_nhz);
-        let mut bytes = Vec::with_capacity((WITNESS_SECONDS * SAMPLE_RATE * 4) as usize);
-        for _ in 0..WITNESS_SECONDS * SAMPLE_RATE {
-            bytes.extend_from_slice(&synth_sample_i16(l, &Q_LUT).to_le_bytes());
-            bytes.extend_from_slice(&synth_sample_i16(r, &Q_LUT).to_le_bytes());
-            l = l.wrapping_add(il);
-            r = r.wrapping_add(ir);
+        let mut t = u32::from_le_bytes(seed[8..12].try_into().unwrap());
+        let it = phase_increment_48k(v.tuner_nhz);
+        let frames = (WITNESS_SECONDS * SAMPLE_RATE) as usize;
+        let mut bytes = Vec::with_capacity(frames * 4);
+        for state in &v.states {
+            let il = phase_increment_48k(state.carrier_nhz);
+            let ir = phase_increment_48k(state.carrier_nhz + state.offset_nhz);
+            for _ in 0..frames / STAGES {
+                // Phase accumulators survive stage changes. The common-mode
+                // tuner has one eighth gain, leaving ample PCM headroom.
+                let tune = i32::from(synth_sample_i16(t, &Q_LUT));
+                for phase in [l, r] {
+                    let primary = i32::from(synth_sample_i16(phase, &Q_LUT));
+                    let sample = ((6 * primary + tune) >> 3) as i16;
+                    bytes.extend_from_slice(&sample.to_le_bytes());
+                }
+                l = l.wrapping_add(il);
+                r = r.wrapping_add(ir);
+                t = t.wrapping_add(it);
+            }
         }
         bytes
     }
 
     fn message(network: &Hash, block: &Hash, challenge: &Hash, id: &Hash, digest: &Hash) -> Hash {
         hash(&[
-            b"QOIN_WITNESS_RECEIPT_V1",
+            b"QOIN_WITNESS_RECEIPT_V2",
             network,
             block,
             challenge,
@@ -811,7 +840,24 @@ pub mod resonance {
             let sk = qoin_crypto::create(ML).unwrap();
             let receipt = attest(&net, &block, &challenge, &sk).unwrap();
             let v = voice(&net, &receipt.public_key).unwrap();
-            assert_eq!(pcm(&v, &block, &challenge).len(), 768_000);
+            let audio = pcm(&v, &block, &challenge);
+            assert_eq!(audio.len(), 768_000);
+            assert_eq!(audio, pcm(&v, &block, &challenge));
+            assert!(TUNERS_HZ.contains(&(v.tuner_nhz / 1_000_000_000)));
+            for state in v.states {
+                assert!(SOLFEGGIO_HZ.contains(&(state.carrier_nhz / 1_000_000_000)));
+                assert!(OFFSETS_NHZ.contains(&state.offset_nhz));
+            }
+            assert!(audio.chunks_exact(2).all(|s| {
+                i32::from(i16::from_le_bytes([s[0], s[1]])).abs() <= 21_504
+            }));
+            let mut retuned = v.clone();
+            retuned.tuner_nhz = if v.tuner_nhz == 432_000_000_000 {
+                528_000_000_000
+            } else {
+                432_000_000_000
+            };
+            assert_ne!(audio, pcm(&retuned, &block, &challenge));
             assert_eq!(verify(&net, &block, &challenge, &receipt), Ok(v.id));
             assert!(verify(&[9; 32], &block, &challenge, &receipt).is_err());
             assert!(verify(&net, &[9; 32], &challenge, &receipt).is_err());

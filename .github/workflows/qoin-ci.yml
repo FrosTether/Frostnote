@@ -43,3 +43,28 @@ jobs:
           name: qoin-linux-x86_64-testnet
           path: dist/qoin-linux-x86_64-testnet.tar.gz
           if-no-files-found: error
+  wallet-core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and test Frost-qore for Android and host
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal --target aarch64-linux-android
+          rustup override set 1.88.0
+          cargo test --locked --release -p qoin-wallet --lib --features mobile
+          mkdir -p dist/mobile/{arm64-v8a,linux}
+          cargo rustc --locked --release -p qoin-wallet --lib --features mobile --crate-type cdylib
+          cp target/release/libqoin_wallet.so dist/mobile/linux/
+          ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [[ ! -d "$ndk/toolchains" ]]; then ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1); fi
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libqoin_wallet.so"
+          cargo rustc --locked --release -p qoin-wallet --lib --features mobile --target aarch64-linux-android --crate-type cdylib
+          cp target/aarch64-linux-android/release/libqoin_wallet.so dist/mobile/arm64-v8a/
+          for f in dist/mobile/*/*.so; do nm -D "$f" | grep ' T frost_qore_wallet$'; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frost-qore-wallet
+          path: dist/mobile/
+          if-no-files-found: error

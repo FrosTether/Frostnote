@@ -193,3 +193,6 @@ pub fn recover_named(src: &Path, dst: &Path, p: &[u8]) -> R<(Hash, String)> {
     }
     Ok((owner, format!("{label}.qoin.me")))
 }
+
+#[cfg(feature = "mobile")]
+mod mobile;

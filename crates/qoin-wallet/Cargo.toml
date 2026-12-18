@@ -16,3 +16,6 @@ chacha20poly1305 = "0.10"
 base64ct = "=1.6.0"
 rpassword = "=7.3.1"
 zeroize_derive = "=1.4.2"
+
+[features]
+mobile = []

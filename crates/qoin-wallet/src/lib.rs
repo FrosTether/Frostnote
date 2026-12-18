@@ -65,8 +65,13 @@ fn create_encrypted(file: &Path, p: &[u8], tag: &[u8; 8]) -> R<Hash> {
     let encrypted = cipher(p, &random[..16])?
         .encrypt((&random[16..]).into(), Payload { msg: &sk, aad: tag })
         .map_err(|_| "encrypt")?;
-    save(file, &[tag.as_slice(), &random, &encrypted].concat())?;
-    address(&sk)
+    let owner = address(&sk)?;
+    let bytes = [tag.as_slice(), &random, &encrypted].concat();
+    if address(&decrypt_bytes(&bytes, p, tag)?)? != owner {
+        return Err("generated wallet failed recovery verification");
+    }
+    save(file, &bytes)?;
+    Ok(owner)
 }
 pub fn address(sk: &Secret) -> R<Hash> {
     lock(ML, &public(ML, sk)?)

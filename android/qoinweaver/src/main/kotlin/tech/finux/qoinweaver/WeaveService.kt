@@ -16,6 +16,7 @@ import android.os.PowerManager
 import tech.finux.qoin.QoinNative
 import tech.finux.qoin.Store
 import tech.finux.qoin.WeaveListener
+import tech.finux.qoin.nativeThread
 
 /** Live weaving state, shared in-process between the service and the screen. */
 object Weave {
@@ -77,7 +78,7 @@ class WeaveService : Service() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "QoinWeaver:weave").apply { acquire() }
         Weave.running = true
         Weave.changed()
-        thread = Thread({
+        thread = nativeThread("weave") {
             var last = Pair(System.nanoTime(), 0L)
             val l = object : WeaveListener {
                 override fun onTick(partB: Boolean, sec: Int, solved: Boolean, hashes: Long, shares: Long) {
@@ -122,7 +123,7 @@ class WeaveService : Service() {
                     stopSelf()
                 }
             }
-        }, "weave")
+        }
         thread!!.start()
         return START_NOT_STICKY
     }

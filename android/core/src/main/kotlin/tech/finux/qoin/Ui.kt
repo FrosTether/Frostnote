@@ -212,7 +212,7 @@ fun Activity.askPassword(title: String, message: String?, confirm: Boolean, done
 fun <T> Activity.work(busy: String, task: () -> T, done: (Result<T>) -> Unit) {
     val spin = dialog().setMessage(busy).setCancelable(false).create()
     spin.show()
-    Thread {
+    nativeThread("qoin-work") {
         val r = runCatching(task)
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
@@ -222,6 +222,9 @@ fun <T> Activity.work(busy: String, task: () -> T, done: (Result<T>) -> Unit) {
         }
     }.start()
 }
+
+/** ML-DSA-65 and RandomX use more stack than Android's default ~1 MB thread stack. */
+fun nativeThread(name: String, body: () -> Unit) = Thread(null, body, name, 16L shl 20)
 
 fun Throwable.text(): String = message ?: javaClass.simpleName
 

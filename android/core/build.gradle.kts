@@ -11,7 +11,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
-kotlin { jvmToolchain(17) }
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 // libqoin_android.so comes from apps/qoin-android (Rust). build-apks.sh builds it
 // into src/main/jniLibs/arm64-v8a before Gradle runs.

@@ -11,9 +11,10 @@ QTST v3 is a zero-value development network. Nothing here is mainnet.
 | `see.finux.tech` | Still on Worker `finux-icelynx-demo`. Deploy `deploy/cloudflare/` to switch it (step 3). |
 | Read-only gateway `deploy/vps/qoin-gateway.py` | Written and tested against a mock node |
 | IceLynx page `deploy/vps/icelynx-web/index.html` | Written and rendered against the mock node |
-| Node, p2p and FrostWeaver changes (Rust) | Written but **never compiled**: the authoring sandbox had no crate access. Build and test first. |
+| Node, p2p and FrostWeaver changes (Rust) | Compiled and tested (`cargo build --locked --release`, `cargo test` for qoin-node, qoin-p2p, frostweaver: all pass) |
 | VPS setup `deploy/vps/setup-vps.sh` | Written, syntax-checked, not run |
-| Android My.Qoin / QoinWeaver, smart TV node apps | Not started |
+| Android Qoin.me (wallet) and QoinWeaver | Built: `android/`, see `android/README.md`. Native core tested against a local QTST node; not yet run on a phone |
+| Smart TV node apps | Not started |
 
 ## Build order
 

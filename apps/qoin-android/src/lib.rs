@@ -160,6 +160,8 @@ pub fn weave(host: &str, port: u16, wallet: &str, pass: &str, rest_ms: u64, ev: 
         ev.log(&format!("Block {height}: Part A (150 s), then Part B (150 s)"))?;
         // Build the RandomX cache now, not in the middle of Part B.
         w.digest(&b.h, &net)?;
+        // A failing callback (the app side) ends weaving; a failed round does not.
+        let mut fatal: Option<String> = None;
         let result = phase::run(port, b, &mut w, rest_ms, |t| match t {
             Tick::Check if stopped() => Err("stopped".into()),
             Tick::Hash => {
@@ -170,9 +172,15 @@ pub fn weave(host: &str, port: u16, wallet: &str, pass: &str, rest_ms: u64, ev: 
                 shares += 1;
                 Ok(())
             }
-            Tick::Phase(_, part_b, sec, solved) => ev.tick(part_b, sec, solved, hashes, shares),
+            Tick::Phase(_, part_b, sec, solved) => ev.tick(part_b, sec, solved, hashes, shares).map_err(|e| {
+                fatal = Some(e.clone());
+                e
+            }),
             _ => Ok(()),
         });
+        if let Some(e) = fatal {
+            return Err(e);
+        }
         if stopped() {
             break;
         }

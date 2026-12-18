@@ -2,7 +2,7 @@
 
 **Finux QOIN is the first Frostnote reference implementation.** A candidate block determines a stereo sine wave. A digest of the first half of that waveform becomes part of the header miners solve. Anyone with the accepted block can reconstruct the full five-minute recording without downloading audio from the miner.
 
-This repository carries forward the WAVEnote QTST v3 development network. The original hash domains and wire format remain intact. Test coins have no monetary value. Mainnet is disabled. Run only on a trusted local machine.
+This repository carries forward the WAVEnote QTST v4 development network. The v4 network and audio commitment domains are new; the header wire format is unchanged. Start with fresh test data. Test coins have no monetary value. Mainnet is disabled. Run only on a trusted local machine.
 
 | Round | What happens | What a verifier can check |
 | --- | --- | --- |
@@ -10,6 +10,8 @@ This repository carries forward the WAVEnote QTST v3 development network. The or
 | Midpoint | Bind the first digest, seed and fresh node salt | Recompute the header commitment |
 | B · 150–300 s | Continue the waveform while searching RandomX nonces | Verify the proof and reconstruct the remaining samples |
 | Settlement | A successful local round can issue a reward | Check the payment and compare a WAV against the block |
+
+FrostSync uses identical direct 40 Hz stereo PCM in the first and final four seconds. The body uses 4.00 Hz, 7.83 Hz, then a seed-selected 10.10 or 11.11 Hz binaural offset. The sync is not mint authority. Device witness audio, FrostTuner and FrostNoise are separate signed observations, not canonical block PCM.
 
 The initial subsidy is **13.37082420 QOIN**. The cap is **33,000,000.08241991 QOIN**. Coinbase maturity is 60 blocks. Playback is optional. Muting changes no bytes.
 
@@ -48,7 +50,7 @@ Stop old nodes first. The launcher verifies packaged checksums when present and 
 3. Watch Part A write the waveform for 150 seconds. Part B then searches for a RandomX solution while generating another 150 seconds. An early solution remains pending until both phases finish. Stopping, restarting, losing the tip or failing to solve earns nothing. Restarting a job begins Part A again.
 4. After acceptance, IceLynx can export the five-minute WAV. Listening is optional. Start playback with the volume low. The desktop displays chain issuance separately from your available and immature wallet balances. The initial subsidy is 13.37082420 QOIN. Maturity remains 60 blocks.
 
-QTST v3 is zero-value development software. The two local nodes share an admission clock directory. The launcher automatically relays blocks. The default data directory is ~/.local/share/finux-qoin/QTST-v3 unless XDG_DATA_HOME is set. Never import old block files. The local ports are unauthenticated. See docs/QTST.md for protocol limits and docs/QOIN-ME.md for names and backup.
+QTST v4 is zero-value development software. The two local nodes share an admission clock directory. The launcher automatically relays blocks. The default data directory is ~/.local/share/finux-qoin/QTST-v4 unless XDG_DATA_HOME is set. Never import old block files. The local ports are unauthenticated. See docs/QTST.md for protocol limits and docs/QOIN-ME.md for names and backup.
 
 ## Verification
 

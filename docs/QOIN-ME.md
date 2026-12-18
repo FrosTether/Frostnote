@@ -1,6 +1,6 @@
 # Qoin.me on private QTST
 
-Start both nodes with the v3 launcher. Old QTST blocks and names are invalid. Wallet files and encrypted bundles can be opened. Register the handle again. Only use disposable test credentials.
+Start both nodes with the v4 launcher. Old QTST blocks and names are invalid. Wallet files and encrypted bundles can be opened. Register the handle again. Only use disposable test credentials.
 
 ## Register and back up
 

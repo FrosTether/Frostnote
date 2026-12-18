@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 import wave
-from frostnote import H, NET, audit, seed_for
+from frostnote import H, NET, audit, seed_for, pcm
 
 renderer = sys.argv.pop(1) if len(sys.argv) > 1 else "target/release/qoin-tape-b"
 
@@ -30,6 +30,15 @@ class WaveTests(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / "test-vectors/fn1-zero.json"
         self.assertEqual(json.loads(json.dumps(self.check(bytes(32)))), json.loads(path.read_text()))
 
+    def test_sync(self):
+        a = bytes(32)
+        b = bytes([77]) * 32
+        sync = b"".join(pcm(a, s) for s in range(4))
+        self.assertEqual(H(sync).hex(), "5f2899a831b149a1b93cc0e9ede1627c95c18a1f93fe6cc61b1ebfc295abce5c")
+        self.assertEqual(sync, b"".join(pcm(b, s) for s in range(296, 300)))
+        self.assertEqual(sync, b"".join(pcm(b, s) for s in range(4)))
+        self.assertNotEqual(pcm(a, 4), pcm(b, 4))
+
     def test_both_halves(self):
         # Synthetic envelope only. There is intentionally no proof of work.
         b = bytearray(struct.pack("<4sHHQQ32s32sQQ32sQ32s", b"QTST", 2, 257, 0,
@@ -39,7 +48,7 @@ class WaveTests(unittest.TestCase):
         self.render(seed)
         with wave.open(str(self.file), "rb") as stream:
             a = H(stream.readframes(7200000))
-        b[56:88] = H(b"QTST_PART_A_V3", seed, a, b[144:176])
+        b[56:88] = H(b"QTST_PART_A_V4", seed, a, b[144:176])
         self.assertEqual(len(self.check(seed, b)["fn1"]), 64)
         b[56] ^= 1
         with self.assertRaisesRegex(ValueError, "commitment"):
@@ -54,6 +63,9 @@ class WaveTests(unittest.TestCase):
                 f.write(bytes([altered]))
             with self.assertRaisesRegex(ValueError, f"second {second}$"):
                 self.check(seed, b)
+            with self.file.open("r+b") as f:
+                f.seek(pos)
+                f.write(bytes([altered ^ 1]))
 
 
 if __name__ == "__main__":

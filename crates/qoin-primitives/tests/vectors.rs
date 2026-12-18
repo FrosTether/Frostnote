@@ -42,15 +42,15 @@ fn audio() {
         .collect();
     assert_eq!(
         samples,
-        [22434, 20815, 22794, 21293, 23120, 21741, 23415, 22157]
+        [0, 0, 128, 128, 257, 257, 385, 385]
     );
     assert_eq!(
         hex::encode(hash(&[&wav[44..]])),
-        "7227a01b396182b73c3937827fb7cbffefe03a08504147051baca19165889767"
+        "9689b6a7ec6529187e2f60c1b9c378c2d0bba54aa515e273dc8cc13210e1f0a7"
     );
     assert_eq!(
         hex::encode(hash(&[&wav])),
-        "ef4cec739111efaec274dc17a62257fa17150a9abb0c2bf7dcc88acc5926d48f"
+        "810b63204f7097b799457c8877bcf5029fee756831520936624f1b630b28a050"
     );
 }
 #[test]
@@ -59,7 +59,7 @@ fn tape_b() {
     let (b, d) = record(&id, &[0; 32]);
     assert_eq!(
         hex::encode(d),
-        "b746c4b5fb20de85fb666967b6a685ea96b2ae2c5f25a39a7422fa067c4fb33d"
+        "00cf4efed7144c737da540285dff80db7e1d2c70a660c65991db072f874da50b"
     );
     assert_eq!(validate_record(&b, &id, &[0; 32]), Some(d));
     assert!(validate_record(&b[..131], &id, &[0; 32]).is_none());
@@ -132,4 +132,28 @@ fn waveform_halves_equal_full_export() {
     let (a, b) = wav[44..].split_at(28_800_000);
     assert_eq!(hash(&[a]), WaveHalf::full(seed, false));
     assert_eq!(hash(&[b]), WaveHalf::full(seed, true));
+}
+
+#[test]
+fn frostsynchronization_is_identical_and_not_the_identity() {
+    let a = TrackWave::new(&[0; 32]);
+    let b = TrackWave::new(&[77; 32]);
+    let mut sync = Vec::new();
+    for n in 0..4 * SAMPLE_RATE {
+        let frame = a.frame(n);
+        assert_eq!(frame, a.frame(296 * SAMPLE_RATE + n));
+        assert_eq!(frame, b.frame(n));
+        assert_eq!(frame, b.frame(296 * SAMPLE_RATE + n));
+        assert_eq!(frame[0], frame[1]);
+        for sample in frame {
+            sync.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+    assert_eq!(hex::encode(hash(&[&sync])),
+        "5f2899a831b149a1b93cc0e9ede1627c95c18a1f93fe6cc61b1ebfc295abce5c");
+    assert_ne!(a.frame(4 * SAMPLE_RATE), b.frame(4 * SAMPLE_RATE));
+    assert_eq!(a.frequencies(0), (40_000_000_000, 40_000_000_000));
+    assert_eq!(a.frequencies(4), (174_000_000_000, 178_000_000_000));
+    assert_eq!(a.frequencies(77), (174_000_000_000, 181_830_000_000));
+    assert_eq!(a.frequencies(150), (174_000_000_000, 184_100_000_000));
 }

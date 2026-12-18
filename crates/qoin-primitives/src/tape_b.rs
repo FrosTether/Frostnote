@@ -4,14 +4,14 @@ pub const SAMPLE_RATE: u32 = 48_000;
 pub const DURATION_SECS: u32 = 300;
 pub const AMPLITUDE_SCALE: i32 = 24_576;
 pub const SOLFEGGIO_HZ: [u64; 9] = [174, 285, 396, 417, 528, 639, 741, 852, 963];
-pub const EXP_OFFSETS_NHZ: [u64; 6] = [
-    4_400_000_000,
+pub const EXP_OFFSETS_NHZ: [u64; 4] = [
+    4_000_000_000,
     7_830_000_000,
+    10_100_000_000,
     11_110_000_000,
-    3_141_592_654,
-    40_000_000_000,
-    100_000_000_000,
 ];
+pub const SYNC_SECS: u32 = 4;
+pub const SYNC_HZ: u32 = 40;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TapeBParams {
@@ -30,9 +30,8 @@ pub fn phase_increment_48k(f_nhz: u64) -> u32 {
 
 pub fn derive_params(block_id: &[u8; 32]) -> TapeBParams {
     let s_idx = (u64::from_le_bytes(block_id[0..8].try_into().unwrap()) % 9) as usize;
-    let e_idx = (u64::from_le_bytes(block_id[8..16].try_into().unwrap()) % 6) as usize;
     let f_l_nhz = SOLFEGGIO_HZ[s_idx] * 1_000_000_000;
-    let f_r_nhz = f_l_nhz + EXP_OFFSETS_NHZ[e_idx];
+    let f_r_nhz = f_l_nhz + EXP_OFFSETS_NHZ[0];
     let phase0_l = u32::from_le_bytes(block_id[16..20].try_into().unwrap());
     let phase0_r = u32::from_le_bytes(block_id[20..24].try_into().unwrap());
     TapeBParams {
@@ -115,20 +114,68 @@ pub fn write_pcm(out: impl Write, id: &Hash, seconds: u32) -> io::Result<()> {
     }
     write_range(out, id, 0, seconds)
 }
+/// Canonical v4 track: exact 40 Hz, 1200 frames per period, both boundaries.
+pub struct TrackWave {
+    params: TapeBParams,
+    theta_inc: u32,
+    alpha_inc: u32,
+    alpha_offset_nhz: u64,
+}
+impl TrackWave {
+    pub fn new(seed: &Hash) -> Self {
+        let params = derive_params(seed);
+        let alpha_offset_nhz = EXP_OFFSETS_NHZ[2 + usize::from(seed[24] & 1)];
+        Self {
+            theta_inc: phase_increment_48k(params.f_l_nhz + EXP_OFFSETS_NHZ[1]),
+            alpha_inc: phase_increment_48k(params.f_l_nhz + alpha_offset_nhz),
+            params,
+            alpha_offset_nhz,
+        }
+    }
+    pub fn frequencies(&self, second: u32) -> (u64, u64) {
+        if !(SYNC_SECS..DURATION_SECS - SYNC_SECS).contains(&second) {
+            return (40_000_000_000, 40_000_000_000);
+        }
+        let left = self.params.f_l_nhz;
+        let offset = if second < 77 {
+            EXP_OFFSETS_NHZ[0]
+        } else if second < 150 {
+            EXP_OFFSETS_NHZ[1]
+        } else {
+            self.alpha_offset_nhz
+        };
+        (left, left + offset)
+    }
+    pub fn frame(&self, n: u32) -> [i16; 2] {
+        if n < SYNC_SECS * SAMPLE_RATE || n >= (DURATION_SECS - SYNC_SECS) * SAMPLE_RATE {
+            let period = SAMPLE_RATE / SYNC_HZ;
+            let phase = (((u64::from(n % period)) << 32) / u64::from(period)) as u32;
+            let s = synth_sample_i16(phase, &Q_LUT);
+            return [s, s];
+        }
+        let t = n - SYNC_SECS * SAMPLE_RATE;
+        let stage = 73 * SAMPLE_RATE;
+        let a = t.min(stage);
+        let b = t.saturating_sub(stage).min(stage);
+        let c = t.saturating_sub(2 * stage);
+        let l = self.params.phase0_l.wrapping_add(t.wrapping_mul(self.params.inc_l));
+        let r = self.params.phase0_r
+            .wrapping_add(a.wrapping_mul(self.params.inc_r))
+            .wrapping_add(b.wrapping_mul(self.theta_inc))
+            .wrapping_add(c.wrapping_mul(self.alpha_inc));
+        [synth_sample_i16(l, &Q_LUT), synth_sample_i16(r, &Q_LUT)]
+    }
+}
 fn write_range(mut out: impl Write, id: &Hash, offset: u32, seconds: u32) -> io::Result<()> {
-    let p = derive_params(id);
-    let n = offset * SAMPLE_RATE;
-    let (mut l, mut r) = (
-        p.phase0_l.wrapping_add(n.wrapping_mul(p.inc_l)),
-        p.phase0_r.wrapping_add(n.wrapping_mul(p.inc_r)),
-    );
+    let track = TrackWave::new(id);
+    let mut n = offset * SAMPLE_RATE;
     let mut buf = [0; 3840];
     for _ in 0..seconds * 50 {
         for frame in buf.chunks_exact_mut(4) {
-            frame[..2].copy_from_slice(&synth_sample_i16(l, &Q_LUT).to_le_bytes());
-            frame[2..].copy_from_slice(&synth_sample_i16(r, &Q_LUT).to_le_bytes());
-            l = l.wrapping_add(p.inc_l);
-            r = r.wrapping_add(p.inc_r);
+            let [l, r] = track.frame(n);
+            frame[..2].copy_from_slice(&l.to_le_bytes());
+            frame[2..].copy_from_slice(&r.to_le_bytes());
+            n += 1;
         }
         out.write_all(&buf)?;
     }

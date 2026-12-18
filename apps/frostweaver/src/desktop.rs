@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Pos2, RichText, Stroke, Vec2};
 use qoin_consensus::{parse_hash, Block, Payment};
 use qoin_p2p::rpc;
 use qoin_pow::Worker;
-use qoin_primitives::{monetary::display, q_lut::Q_LUT, tape_b::*, Hash};
+use qoin_primitives::{monetary::display, tape_b::*, Hash};
 use qoin_wallet::{address, new, restore, unlock};
 use std::{
     env,
@@ -613,7 +613,8 @@ impl Desk {
                 );
                 return;
             };
-        let params = derive_params(&id);
+        let track = TrackWave::new(&id);
+        let (left_hz, right_hz) = track.frequencies(dt / 1000);
         let mut prior = None;
         for (i, v) in id.iter().enumerate() {
             let pt = Pos2::new(
@@ -638,16 +639,10 @@ impl Desk {
                 },
             );
         }
-        for (phase, inc, color) in [
-            (params.phase0_l, params.inc_l, CYAN),
-            (params.phase0_r, params.inc_r, HEAT),
-        ] {
+        for (channel, color) in [(0usize, CYAN), (1usize, HEAT)] {
             let points = (0..960u32)
                 .map(|i| {
-                    let val = synth_sample_i16(
-                        phase.wrapping_add(inc.wrapping_mul((dt * 48).min(14399040) + i)),
-                        &Q_LUT,
-                    );
+                    let val = track.frame((dt * 48).min(14399040) + i)[channel];
                     Pos2::new(
                         rect.left() + width * i as f32 / 960.,
                         rect.center().y + val as f32 / 360.,
@@ -661,8 +656,8 @@ impl Desk {
             egui::Align2::LEFT_TOP,
             format!(
                 "STEREO    {} Hz    {:.3} Hz    ·    {} / 300 s",
-                params.f_l_nhz / 1000000000,
-                params.f_r_nhz as f64 / 1e9,
+                left_hz / 1000000000,
+                right_hz as f64 / 1e9,
                 dt / 1000
             ),
             egui::FontId::monospace(14.),
@@ -749,7 +744,7 @@ impl Desk {
  ui.colored_label(if second{HEAT}else{CYAN},format!("{}    •    {:02}:{:02} to settlement    •    {}",if second{"B   SOLVE"}else{"A   WRITE"},left/60,left%60,if solved{"Proof found"}else{"Reward pending"}));
  ui.add(egui::ProgressBar::new(elapsed as f32/300.).fill(if second{HEAT}else{CYAN}));
  }else{
- ui.colored_label(CYAN,"QTST v3     •     A   Write  02:30     /     B   Solve  02:30     •     48 kHz stereo");
+ ui.colored_label(CYAN,"QTST v4     •     A   Mix  02:30     /     B   Master  02:30     •     FrostSync 40 Hz");
  }
  }
  ui.colored_label(CYAN,&self.notice);

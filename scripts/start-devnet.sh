@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 export PATH="$root/target/release:$root/bin:$PATH"
 mode=${QOIN_NETWORK:-QTST}
 [[ "$mode" == QDEV || "$mode" == QTST ]] || { echo 'Choose QDEV or QTST'; exit 1; }
-dir=${1:-"${XDG_DATA_HOME:-$HOME/.local/share}/finux-qoin/$mode-v3"}
+dir=${1:-"${XDG_DATA_HOME:-$HOME/.local/share}/finux-qoin/$mode-v4"}
 mkdir -p "$dir"
 exec 9>>"$dir/.session.lock"
 flock -n 9 || { echo 'Data directory already in use'; exit 1; }
@@ -43,7 +43,7 @@ done
 echo "Zero-value $mode, localhost ports $a and $b. Data in $dir"
 echo "Keep this terminal open. Ctrl+C stops both."
 if [[ $mode == QTST ]]; then
-  echo "QTST v3 • 150 s sine writing + 150 s RandomX solving"
+  echo "QTST v4 • 150 s mixing + 150 s mastering • FrostSync 40 Hz"
   relay(){
     while kill -0 "$pa" "$pb" 2>/dev/null; do
       left=$(icelynx "$a" || true)

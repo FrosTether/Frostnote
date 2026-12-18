@@ -42,8 +42,8 @@ if [[ ${1:-} != --existing-tools ]]; then
     curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$installer"
     sh "$installer" -y --profile minimal --default-toolchain none --no-modify-path
   fi
-  rustup toolchain install 1.85.1 --profile minimal --component rustfmt,clippy
-  export RUSTUP_TOOLCHAIN=1.85.1
+  rustup toolchain install 1.88.0 --profile minimal --component rustfmt,clippy
+  export RUSTUP_TOOLCHAIN=1.88.0
 fi
 for tool in rustc cargo cmake c++ python3; do command -v "$tool"; done
 echo "Using owner-authorized local source at $root"

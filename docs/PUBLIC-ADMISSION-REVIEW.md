@@ -1,6 +1,6 @@
 # Public admission review (proposal; not activated)
 
-QTST v3 remains loopback-only. Its shared receipt directory is not a distributed consensus mechanism. Do not expose its RPC or deploy mainnet.
+QTST v4 remains loopback-only. Its shared receipt directory is not a distributed consensus mechanism. Do not expose its RPC or deploy mainnet.
 
 ## Proposed next implementation
 
@@ -17,6 +17,6 @@ Separate local mining job pacing from deterministic block validation. Introduce 
 
 ## Decisions pending
 
-Current 150+150 phase schedule conflicts with proposed four-second inter-block overlap. Specify whether overlap is included in the 300-second track or extra presentation data, and bind the parent PCM tail before introducing a new consensus version. Current 4.4 Hz offset and six-offset table conflict with proposed 4.0/7.83/10.10/11.11 Hz modes. Do not alter either table or monetary schedule in this patch.
+QTST v4 resolves the waveform timing: identical 40 Hz first and last four seconds inside the 300-second track; body offsets 4.0/7.83/10.10/11.11. Network and waveform commitment domains are versioned. Parent hash, not identical PCM alone, authenticates ancestry. Independent admission remains a release gate; monetary schedule unchanged.
 
 AskSpend requires a separately reviewed signing and recovery protocol compatible with the actual ML-DSA-65 transaction suite; generic Schnorr threshold signing is not a drop-in replacement. Current transparent ledger must not be advertised as private. QoinWeaver and IceLynx should consume the same validated block representation. SoundCloud is an optional publication mirror, never an admission dependency; require platform permission and verify original audio against FN1. No private wallet data may be published.

@@ -233,7 +233,7 @@ impl Block {
             return self.h.block_id();
         }
         hash(&[
-            b"QTST_WAVE_V3",
+            b"QTST_WAVE_V4",
             &qtst(),
             &self.h.prev_block_id,
             &self.h.height.to_le_bytes(),
@@ -244,7 +244,7 @@ impl Block {
     }
     pub fn seal(&mut self, salt: Hash, digest: Hash) {
         self.salt = salt;
-        self.h.tx_merkle_root = hash(&[b"QTST_PART_A_V3", &self.wave_seed(), &digest, &salt]);
+        self.h.tx_merkle_root = hash(&[b"QTST_PART_A_V4", &self.wave_seed(), &digest, &salt]);
     }
     fn root(&self, net: &Hash) -> Hash {
         if self.salt == EMPTY {
@@ -252,7 +252,7 @@ impl Block {
         }
         let seed = self.wave_seed();
         hash(&[
-            b"QTST_PART_A_V3",
+            b"QTST_PART_A_V4",
             &seed,
             &qoin_primitives::tape_b::WaveHalf::full(seed, false),
             &self.salt,

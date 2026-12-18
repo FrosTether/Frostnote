@@ -1,18 +1,30 @@
 use qoin_consensus::{parse_hash, qtst, Block, Payment, State, EMPTY};
+use qoin_crypto::{check, lock, ML};
 use qoin_p2p::{read, send, setup};
-use qoin_pow::Worker;
+use qoin_pow::{decode, Worker};
 use qoin_primitives::{monetary::display, tape_b::record, Hash};
 use std::{
     collections::BTreeMap,
     env,
     fs::{self, File},
     io::{Read, Write},
-    net::{Ipv4Addr, TcpListener},
+    net::{IpAddr, Ipv4Addr, TcpListener},
     path::PathBuf,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 const LIMIT: usize = 512;
+// Remote QoinWeavers. Each weaver signs in with its wallet key and gets its own
+// job, so weavers never replace each other's challenge.
+const MAX_ROUNDS: usize = 64;
+const ROUND_TTL: Duration = Duration::from_secs(900);
+const MAX_CHALLENGES: usize = 256;
+const CHALLENGE_TTL: Duration = Duration::from_secs(120);
+// A share is a Part B nonce whose RandomX digest is within 2^SHARE_SHIFT of the
+// block target: partial work the node can verify and count per weaver.
+const SHARE_SHIFT: u32 = 6;
+const SHARE_GAP: Duration = Duration::from_secs(1);
+const JOB_DOMAIN: &[u8] = b"QTST_WEAVER_JOB_V1";
 struct Entry {
     block: Block,
     state: State,
@@ -21,9 +33,14 @@ struct Entry {
 struct Round {
     started: Instant,
     block: Block,
+    shares: u64,
+    last_share: Option<Instant>,
 }
 struct Chain {
-    round: Option<Round>,
+    // Keyed by the miner lock in the block template: one job per weaver.
+    rounds: BTreeMap<Hash, Round>,
+    // One-time sign-in challenges and when they were issued.
+    challenges: BTreeMap<Hash, Instant>,
     dir: PathBuf,
     receipts: PathBuf,
     initial: State,
@@ -157,7 +174,42 @@ impl Chain {
         }
         Ok(e)
     }
+    // Loopback callers (desktop, start.sh) keep every command.
     fn request(&mut self, line: &str) -> R<String> {
+        self.handle(line, true)
+    }
+    fn prune(&mut self) {
+        let tip = self.tip;
+        self.rounds
+            .retain(|_, r| r.block.h.prev_block_id == tip && r.started.elapsed() < ROUND_TTL);
+        self.challenges.retain(|_, at| at.elapsed() < CHALLENGE_TTL);
+    }
+    fn start_round(&mut self, miner: Hash, tx: Option<Payment>) -> R<String> {
+        let strict = self.state().net == qtst();
+        let ts = now()?
+            .checked_add(if strict { 300 } else { 0 })
+            .ok_or("clock")?;
+        let b = self.state().template(miner, tx, ts)?;
+        let bytes = hex::encode(b.bytes());
+        if strict {
+            self.prune();
+            if !self.rounds.contains_key(&miner) && self.rounds.len() >= MAX_ROUNDS {
+                return Err("weaver slots full".into());
+            }
+            // Same weaver asking again restarts only its own job.
+            self.rounds.insert(
+                miner,
+                Round {
+                    started: Instant::now(),
+                    block: b,
+                    shares: 0,
+                    last_share: None,
+                },
+            );
+        }
+        Ok(bytes)
+    }
+    fn handle(&mut self, line: &str, local: bool) -> R<String> {
         let s = self.state();
         let args: Vec<_> = line.split_ascii_whitespace().collect();
         match args.as_slice() {
@@ -214,31 +266,61 @@ impl Chain {
             ["tape", n] => Ok(hex::encode(self.at(n.parse()?)?.tape)),
             ["wait"] => Ok("0".to_owned()),
             ["template", miner, payment] => {
+                // Unsigned jobs only from this computer. Remote weavers use hello + job.
+                if !local {
+                    return Err("remote weavers must use hello and job".into());
+                }
                 let tx = if *payment == "-" {
                     None
                 } else {
                     Some(Payment::parse(&hex::decode(payment)?)?)
                 };
-                let strict = s.net == qtst();
-                let ts = now()?
-                    .checked_add(if strict { 300 } else { 0 })
-                    .ok_or("clock")?;
-                let b = s.template(parse_hash(miner)?, tx, ts)?;
-                let bytes = hex::encode(b.bytes());
-                if strict {
-                    self.round = Some(Round {
-                        started: Instant::now(),
-                        block: b,
-                    });
+                self.start_round(parse_hash(miner)?, tx)
+            }
+            ["hello"] if s.net == qtst() => {
+                self.prune();
+                if self.challenges.len() >= MAX_CHALLENGES {
+                    return Err("busy, retry shortly".into());
                 }
-                Ok(bytes)
+                let mut challenge = EMPTY;
+                File::open("/dev/urandom")?.read_exact(&mut challenge)?;
+                self.challenges.insert(challenge, Instant::now());
+                Ok(hex::encode(challenge))
+            }
+            // job PUBLIC_KEY PAYMENT|- CHALLENGE SIGNATURE
+            // Signature: ML-DSA-65 over JOB_DOMAIN || network || challenge || payment text.
+            // The job's coinbase pays the signing key's lock, so a weaver can only
+            // start or restart its own job.
+            ["job", key, payment, challenge, sig] if s.net == qtst() => {
+                let key = hex::decode(key)?;
+                let miner = lock(ML, &key)?;
+                let net = s.net;
+                let challenge = parse_hash(challenge)?;
+                let at = self
+                    .challenges
+                    .remove(&challenge)
+                    .ok_or("unknown or used challenge, say hello again")?;
+                if at.elapsed() >= CHALLENGE_TTL {
+                    return Err("challenge expired".into());
+                }
+                let msg = [JOB_DOMAIN, &net[..], &challenge[..], payment.as_bytes()].concat();
+                check(ML, &key, &msg, &hex::decode(sig)?)?;
+                let tx = if *payment == "-" {
+                    None
+                } else {
+                    Some(Payment::parse(&hex::decode(payment)?)?)
+                };
+                self.start_round(miner, tx)
             }
             ["seal", seed, digest] if s.net == qtst() => {
-                let r = self.round.as_mut().ok_or("start Part A first")?;
-                if r.block.h.prev_block_id != self.tip
-                    || r.block.wave_seed() != parse_hash(seed)?
-                    || r.block.salt != EMPTY
-                {
+                let seed = parse_hash(seed)?;
+                let tip = self.tip;
+                let r = self
+                    .rounds
+                    .values_mut()
+                    .find(|r| r.block.wave_seed() == seed)
+                    .ok_or("start Part A first")?;
+                if r.block.h.prev_block_id != tip || r.block.salt != EMPTY {
                     return Err("stale Part A".into());
                 }
                 if r.started.elapsed().as_secs() < 150 {
@@ -254,9 +336,53 @@ impl Chain {
                 r.started = Instant::now();
                 Ok(hex::encode(r.block.bytes()))
             }
+            // share BLOCK_BYTES: a Part B nonce that meets the easier share target.
+            ["share", bytes] if s.net == qtst() => {
+                let b = Block::parse(&hex::decode(bytes)?)?;
+                let net = s.net;
+                let tip = self.tip;
+                let r = self.rounds.get(&b.miner).ok_or("no job for this weaver")?;
+                if r.block.salt == EMPTY || r.block.h.prev_block_id != tip {
+                    return Err("Part B not started or stale".into());
+                }
+                if r.last_share.is_some_and(|t| t.elapsed() < SHARE_GAP) {
+                    return Err("share too soon".into());
+                }
+                let mut expected = r.block.clone();
+                expected.h.nonce = b.h.nonce;
+                if expected.bytes() != b.bytes() {
+                    return Err("different challenge".into());
+                }
+                let bound = decode(b.h.compact_target_u64).ok_or("bad target")?;
+                let digest = self.worker.digest(&b.h, &net)?;
+                if shift_right(digest, SHARE_SHIFT) > bound {
+                    return Err("share above target".into());
+                }
+                let r = self.rounds.get_mut(&b.miner).ok_or("no job")?;
+                r.shares += 1;
+                r.last_share = Some(Instant::now());
+                Ok(format!("share {}", r.shares))
+            }
+            ["weavers"] => {
+                self.prune();
+                let mut out = format!("WEAVERS {}", self.rounds.len());
+                for (miner, r) in &self.rounds {
+                    out.push_str(&format!(
+                        "\n{} {} {} {} {} {}",
+                        hex::encode(miner),
+                        r.block.h.height,
+                        if r.block.salt == EMPTY { "A" } else { "B" },
+                        r.started.elapsed().as_secs(),
+                        r.shares,
+                        r.last_share
+                            .map_or("-".into(), |t| t.elapsed().as_secs().to_string())
+                    ));
+                }
+                Ok(out)
+            }
             ["finish", bytes, digest] if s.net == qtst() => {
                 let b = Block::parse(&hex::decode(bytes)?)?;
-                let r = self.round.as_ref().ok_or("missing Part A")?;
+                let r = self.rounds.get(&b.miner).ok_or("missing Part A")?;
                 if r.block.salt == EMPTY || r.block.h.prev_block_id != self.tip {
                     return Err("Part A missing or stale".into());
                 }
@@ -273,8 +399,10 @@ impl Chain {
                 {
                     return Err("Part B waveform mismatch".into());
                 }
+                let miner = b.miner;
                 let result = self.ingest(b, true)?;
-                self.round = None;
+                self.rounds.remove(&miner);
+                self.prune();
                 Ok(result)
             }
             ["submit", bytes] => {
@@ -287,6 +415,21 @@ impl Chain {
             _ => Err("unknown command".into()),
         }
     }
+}
+// Big-endian 256-bit right shift, for the share target check.
+fn shift_right(h: Hash, bits: u32) -> Hash {
+    let (bytes, rem) = ((bits / 8) as usize, bits % 8);
+    let mut out = EMPTY;
+    for i in (bytes..32).rev() {
+        let hi = h[i - bytes] >> rem;
+        let carry = if rem > 0 && i > bytes {
+            h[i - bytes - 1] << (8 - rem)
+        } else {
+            0
+        };
+        out[i] = hi | carry;
+    }
+    out
 }
 fn main() -> R<()> {
     let a: Vec<_> = env::args().collect();
@@ -310,7 +453,14 @@ fn main() -> R<()> {
     if net == EMPTY {
         return Err("zero network".into());
     }
-    let server = TcpListener::bind((Ipv4Addr::LOCALHOST, a[2].parse::<u16>()?))?;
+    // Loopback by default. QOIN_BIND=0.0.0.0 opens the port to remote weavers;
+    // non-loopback callers then cannot use the unsigned template command.
+    let bind: IpAddr = env::var("QOIN_BIND")
+        .ok()
+        .map(|v| v.parse::<IpAddr>())
+        .transpose()?
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let server = TcpListener::bind((bind, a[2].parse::<u16>()?))?;
     let dir = PathBuf::from(&a[1])
         .join(if net == qtst() { "QTST" } else { "QDEV" })
         .join(hex::encode(net));
@@ -322,7 +472,8 @@ fn main() -> R<()> {
         fs::create_dir_all(&receipts)?;
     }
     let mut chain = Chain {
-        round: None,
+        rounds: BTreeMap::new(),
+        challenges: BTreeMap::new(),
         receipts,
         dir,
         initial: State::new(net),
@@ -359,8 +510,11 @@ fn main() -> R<()> {
         if setup(&stream).is_err() {
             continue;
         }
+        let local = stream.peer_addr().is_ok_and(|p| p.ip().is_loopback());
         if let Ok(line) = read(&mut stream) {
-            let response = chain.request(&line).unwrap_or_else(|e| format!("ERR {e}"));
+            let response = chain
+                .handle(&line, local)
+                .unwrap_or_else(|e| format!("ERR {e}"));
             if response.starts_with("accepted") || response.starts_with("ERR") {
                 println!("{response}")
             }
@@ -373,7 +527,8 @@ fn main() -> R<()> {
 #[test]
 fn shorter_harder_chain_wins() -> R<()> {
     let mut c = Chain {
-        round: None,
+        rounds: BTreeMap::new(),
+        challenges: BTreeMap::new(),
         dir: PathBuf::new(),
         receipts: PathBuf::new(),
         initial: State::new(qtst()),
@@ -426,7 +581,8 @@ fn reward_spacing_and_restart() -> R<()> {
     ));
     fs::create_dir(&d)?;
     let fresh = || Chain {
-        round: None,
+        rounds: BTreeMap::new(),
+        challenges: BTreeMap::new(),
         dir: d.clone(),
         receipts: d.clone(),
         initial: State::new(qtst()),
@@ -488,7 +644,8 @@ fn reward_spacing_and_restart() -> R<()> {
 #[test]
 fn no_shortcut_for_first_reward() -> R<()> {
     let mut c = Chain {
-        round: None,
+        rounds: BTreeMap::new(),
+        challenges: BTreeMap::new(),
         dir: PathBuf::new(),
         receipts: PathBuf::new(),
         initial: State::new(qtst()),
@@ -508,7 +665,7 @@ fn no_shortcut_for_first_reward() -> R<()> {
         .unwrap_err()
         .to_string()
         .contains("incomplete"));
-    c.round.as_mut().unwrap().started -= std::time::Duration::from_secs(151);
+    c.rounds.values_mut().next().unwrap().started -= std::time::Duration::from_secs(151);
     assert!(c
         .request(&seal(EMPTY))
         .unwrap_err()
@@ -527,13 +684,13 @@ fn no_shortcut_for_first_reward() -> R<()> {
         .unwrap_err()
         .to_string()
         .contains("Part B incomplete"));
-    c.round.as_mut().unwrap().started -= std::time::Duration::from_secs(151);
+    c.rounds.values_mut().next().unwrap().started -= std::time::Duration::from_secs(151);
     assert!(c
         .request(&finish(&good))
         .unwrap_err()
         .to_string()
         .contains("Part B waveform mismatch"));
-    c.round = None;
+    c.rounds.clear();
     assert!(c.request(&finish(&good)).is_err());
     assert_eq!(c.state().issued, 0);
     Ok(())

@@ -10,7 +10,24 @@ use std::{
 pub enum Tick {
     Phase(Hash, bool, u32, bool),
     Hash,
+    Share,
     Check,
+}
+const SHARE_SHIFT: u32 = 6;
+// Big-endian 256-bit right shift; must match qoin-node's share check.
+fn shift_right(h: Hash, bits: u32) -> Hash {
+    let (bytes, rem) = ((bits / 8) as usize, bits % 8);
+    let mut out = [0; 32];
+    for i in (bytes..32).rev() {
+        let hi = h[i - bytes] >> rem;
+        let carry = if rem > 0 && i > bytes {
+            h[i - bytes - 1] << (8 - rem)
+        } else {
+            0
+        };
+        out[i] = hi | carry;
+    }
+    out
 }
 pub fn run(
     port: u16,
@@ -21,6 +38,8 @@ pub fn run(
 ) -> Result<String, String> {
     let seed = block.wave_seed();
     let mut solved = false;
+    let bound = qoin_pow::decode(block.h.compact_target_u64).ok_or("bad target")?;
+    let mut last_share: Option<Instant> = None;
     for second in [false, true] {
         let start = Instant::now();
         let mut wave = WaveHalf::new(seed, second);
@@ -32,8 +51,19 @@ pub fn run(
             while Instant::now() < deadline {
                 update(Tick::Check)?;
                 if second && !solved && Instant::now() >= next_hash {
-                    solved = worker.valid(&block.h, &qtst())?;
+                    let digest = worker.digest(&block.h, &qtst())?;
+                    solved = digest <= bound;
                     update(Tick::Hash)?;
+                    // Partial work: the node counts nonces within 2^6 of the target.
+                    if !solved
+                        && shift_right(digest, SHARE_SHIFT) <= bound
+                        && last_share.is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+                    {
+                        last_share = Some(Instant::now());
+                        if rpc(port, &format!("share {}", hex::encode(block.bytes()))).is_ok() {
+                            update(Tick::Share)?;
+                        }
+                    }
                     if !solved {
                         block.h.nonce = block.h.nonce.checked_add(1).ok_or("nonce exhausted")?;
                     }

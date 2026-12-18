@@ -817,6 +817,7 @@ dependencies = [
  "eframe",
  "hex",
  "qoin-consensus",
+ "qoin-crypto",
  "qoin-p2p",
  "qoin-pow",
  "qoin-primitives",
@@ -2075,6 +2076,7 @@ version = "0.2.0-alpha.1"
 dependencies = [
  "hex",
  "qoin-consensus",
+ "qoin-crypto",
  "qoin-p2p",
  "qoin-pow",
  "qoin-primitives",

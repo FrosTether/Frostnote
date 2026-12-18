@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IceLynx · QTST observer</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E❄️%3C/text%3E%3C/svg%3E">
+<style>
+:root{--neon:#00f3ff;--gold:#ffd700;--green:#00ff41;--red:#ff4d6d;--dim:#6b7a80;--bg:#050505;--panel:rgba(0,20,30,.96)}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--bg);color:var(--neon);font-family:"Courier New",ui-monospace,monospace}
+h1{margin:0;font-size:1.35em;letter-spacing:.06em}
+h2{margin:0 0 10px;font-size:.95em;color:var(--gold);letter-spacing:.08em}
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.badge{font-size:.75em;padding:3px 8px;border:1px solid currentColor;border-radius:99px}
+.live{color:var(--green)}.off{color:var(--red)}.stale{color:var(--gold)}
+.panel{background:var(--panel);border:1px solid rgba(0,243,255,.45);border-radius:10px;padding:14px;margin-bottom:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.stat{background:#000;border:1px solid #1d2b30;border-radius:6px;padding:8px}
+.stat .k{font-size:.7em;color:var(--dim)}.stat .v{color:#fff;font-weight:bold;word-break:break-all;margin-top:3px}
+canvas{display:block;width:100%;height:220px;background:#000;border:1px solid #1d2b30;border-radius:6px}
+.weaver{border:1px solid #1d2b30;border-radius:6px;padding:8px;margin-top:8px;background:#000;cursor:pointer}
+.weaver.locked{border-color:var(--gold);box-shadow:0 0 12px rgba(255,215,0,.25)}
+.bar{height:6px;background:#11191c;border-radius:3px;overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;background:var(--neon)}
+.weaver.b .bar i{background:var(--gold)}
+.mono{font-size:.75em;color:var(--dim);word-break:break-all}
+table{width:100%;border-collapse:collapse;font-size:.78em}
+td,th{padding:5px 4px;border-bottom:1px solid #12202a;text-align:left}
+th{color:var(--dim);font-weight:normal}
+td.h{color:#fff}
+.note{font-size:.72em;color:var(--dim);line-height:1.5}
+.empty{color:var(--dim);font-size:.85em;padding:8px 0}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>❄️ ICELYNX</h1>
+  <span id="feed" class="badge off">connecting…</span>
+</div>
+
+<div class="panel">
+  <h2>CHAIN</h2>
+  <div class="grid">
+    <div class="stat"><div class="k">NETWORK</div><div class="v" id="net">—</div></div>
+    <div class="stat"><div class="k">HEIGHT</div><div class="v" id="height">—</div></div>
+    <div class="stat"><div class="k">ISSUED (QTST, zero value)</div><div class="v" id="issued">—</div></div>
+    <div class="stat"><div class="k">LAST BLOCK</div><div class="v" id="age">—</div></div>
+  </div>
+  <div class="mono" style="margin-top:8px">tip <span id="tip">—</span></div>
+</div>
+
+<div class="panel">
+  <h2>TANGLE</h2>
+  <canvas id="tangle"></canvas>
+  <p class="note">Each line is one QoinWeaver the node reports. Part A (first 150 s) draws as noise while the waveform is written; Part B resolves toward the block's sine while RandomX searches. This is a picture of each weaver's phase and shares, not audio and not a proof.</p>
+</div>
+
+<div class="panel">
+  <h2>QOINWEAVERS <span id="wcount" class="mono"></span></h2>
+  <div id="weavers"><div class="empty">Looking for QoinWeavers…</div></div>
+</div>
+
+<div class="panel">
+  <h2>RECENT BLOCKS</h2>
+  <div style="overflow-x:auto"><table><thead><tr><th>height</th><th>block</th><th>miner</th><th>payout</th><th>UTC</th></tr></thead>
+  <tbody id="blocks"><tr><td colspan="5" class="empty">—</td></tr></tbody></table></div>
+</div>
+
+<p class="note">IceLynx only reads. It shows what rpc.finux.tech reports from the node and shows nothing when the feed is offline or older than 10 minutes. QTST v3 is a zero-value development network.</p>
+
+<script>
+const RPC = new URLSearchParams(location.search).get("rpc") || "https://rpc.finux.tech";
+const $ = id => document.getElementById(id);
+const short = h => h ? h.slice(0, 10) + "…" + h.slice(-6) : "—";
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let status = null, lastOk = 0, lastBlockTime = null, weavers = [], seen = new Map(), locked = null;
+
+async function get(path) {
+  const r = await fetch(RPC + path, {cache: "no-store"});
+  const body = await r.json();
+  if (!r.ok) throw new Error(body.error || r.status);
+  return body;
+}
+
+function setFeed() {
+  const el = $("feed");
+  const age = (Date.now() - lastOk) / 1000;
+  if (!lastOk || age > 600) { el.className = "badge off"; el.textContent = "offline"; clearChain(); return; }
+  if (age > 30) { el.className = "badge stale"; el.textContent = "stale " + Math.round(age) + "s"; return; }
+  el.className = "badge live"; el.textContent = "live";
+}
+function clearChain() {
+  for (const id of ["net","height","issued","age","tip"]) $(id).textContent = "—";
+  weavers = []; renderWeavers();
+}
+
+async function pollStatus() {
+  try {
+    const s = await get("/status");
+    const changed = !status || s.tip !== status.tip;
+    status = s; lastOk = Date.now();
+    $("net").textContent = s.network;
+    $("height").textContent = s.next_height;
+    $("issued").textContent = s.issued_qoin;
+    $("tip").textContent = s.tip;
+    if (changed) await pollBlocks();
+  } catch (e) { /* keep last good until the 10-minute cutoff */ }
+  setFeed();
+}
+
+async function pollBlocks() {
+  if (!status || status.next_height === 0) { $("blocks").innerHTML = '<tr><td colspan="5" class="empty">No blocks yet.</td></tr>'; lastBlockTime = null; return; }
+  const from = Math.max(0, status.next_height - 12);
+  const {blocks} = await get(`/blocks?from=${from}&count=12`);
+  blocks.reverse();
+  lastBlockTime = blocks.length ? blocks[0].timestamp : null;
+  $("blocks").innerHTML = blocks.map(b => `<tr><td class="h">${b.height}</td><td title="${esc(b.block)}">${esc(short(b.block))}</td><td title="${esc(b.miner)}">${esc(short(b.miner))}</td><td>${esc(b.payout_qoin)}</td><td title="${esc(b.time_utc)}">${esc(b.time_utc.slice(11,19))}</td></tr>`).join("");
+}
+
+async function pollWeavers() {
+  try {
+    const w = await get("/weavers");
+    if (!w.supported) { weavers = []; $("weavers").innerHTML = '<div class="empty">This node has no weaver listing yet (needs the remote-weavers build).</div>'; $("wcount").textContent = ""; return; }
+    const now = Date.now();
+    for (const x of w.weavers) if (!seen.has(x.miner)) seen.set(x.miner, now);
+    for (const k of [...seen.keys()]) if (!w.weavers.some(x => x.miner === k)) seen.delete(k);
+    weavers = w.weavers.map(x => ({...x, at: now}));
+    if (!locked || !seen.has(locked)) locked = weavers.length ? weavers[0].miner : null;
+    renderWeavers();
+  } catch (e) {}
+}
+
+function renderWeavers() {
+  $("wcount").textContent = weavers.length ? `· ${weavers.length} connected` : "";
+  if (!weavers.length) { $("weavers").innerHTML = '<div class="empty">Looking for QoinWeavers…</div>'; return; }
+  $("weavers").innerHTML = weavers.map(x => {
+    const pct = Math.min(100, x.elapsed_s / 150 * 100);
+    const last = x.last_share_s == null ? "no shares yet" : `last share ${x.last_share_s}s ago`;
+    return `<div class="weaver ${x.phase === "B" ? "b" : ""} ${x.miner === locked ? "locked" : ""}" data-m="${esc(x.miner)}">
+      <div><b style="color:#fff">${esc(short(x.miner))}</b> · height ${x.height} · Part ${esc(x.phase)} ${Math.min(150, x.elapsed_s)}s / 150s</div>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      <div class="mono">${x.shares} shares · ${esc(last)}</div></div>`;
+  }).join("");
+  for (const el of document.querySelectorAll(".weaver")) el.onclick = () => { locked = el.dataset.m; renderWeavers(); };
+}
+
+function ago(sec) { sec = Math.max(0, Math.round(sec)); if (sec < 120) return sec + "s ago"; if (sec < 7200) return Math.round(sec / 60) + "m ago"; if (sec < 172800) return Math.round(sec / 3600) + "h ago"; return Math.round(sec / 86400) + "d ago"; }
+function seedOf(hex) { let s = 0; for (let i = 0; i < 16; i++) s = (s * 31 + parseInt(hex.slice(i * 2, i * 2 + 2), 16)) >>> 0; return s; }
+function rand(s) { return () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return ((s >>> 0) / 4294967296); }; }
+
+const cv = $("tangle"), ctx = cv.getContext("2d");
+function draw(t) {
+  const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== W * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "rgba(0,0,0,0.35)"; ctx.fillRect(0, 0, W, H);
+  if (!weavers.length) {
+    ctx.strokeStyle = "rgba(0,243,255,0.25)"; ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+  }
+  const n = weavers.length;
+  weavers.forEach((w, i) => {
+    const elapsed = w.elapsed_s + (Date.now() - w.at) / 1000;
+    const order = w.phase === "B" ? Math.min(1, elapsed / 150) : 0;
+    const noise = w.phase === "A" ? 1 : 1 - order;
+    const s = seedOf(w.miner), r = rand(s || 1);
+    const f1 = 2 + (s % 7), ph = (s % 628) / 100;
+    const y0 = H * (i + 1) / (n + 1), amp = Math.min(H / (n + 1) * 0.42, 60);
+    ctx.strokeStyle = w.miner === locked ? "#ffd700" : (w.phase === "B" ? "rgba(255,215,0,0.6)" : "rgba(0,243,255,0.7)");
+    ctx.lineWidth = w.miner === locked ? 2 : 1.2;
+    ctx.beginPath();
+    for (let x = 0; x <= W; x += 3) {
+      const clean = Math.sin(x / W * Math.PI * 2 * f1 + ph + t / 900);
+      const jitter = (r() * 2 - 1) * noise;
+      const y = y0 + amp * (clean * (1 - noise * 0.85) + jitter * 0.9);
+      x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.stroke();
+    if (w.last_share_s != null && w.last_share_s < 3) { ctx.fillStyle = "#00ff41"; ctx.beginPath(); ctx.arc(W - 10, y0, 4, 0, 7); ctx.fill(); }
+  });
+  if (lastBlockTime) $("age").textContent = ago(Date.now() / 1000 - lastBlockTime);
+  requestAnimationFrame(draw);
+}
+
+pollStatus(); pollWeavers();
+setInterval(pollStatus, 5000);
+setInterval(pollWeavers, 3000);
+setInterval(setFeed, 1000);
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>

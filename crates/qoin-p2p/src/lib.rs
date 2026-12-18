@@ -1,7 +1,7 @@
-//! Length-prefixed QDEV loopback messages. No public listener.
+//! Length-prefixed QDEV messages. Loopback unless QOIN_NODE_HOST is set.
 use std::{
     io::{ErrorKind, Read, Result, Write},
-    net::{Ipv4Addr, TcpStream},
+    net::{Ipv4Addr, TcpStream, ToSocketAddrs},
     time::Duration,
 };
 const LIMIT: usize = 65536;
@@ -30,10 +30,15 @@ pub fn setup(stream: &TcpStream) -> Result<()> {
 }
 pub fn rpc(port: u16, cmd: &str) -> std::result::Result<String, String> {
     let go = || -> Result<String> {
-        let mut s = TcpStream::connect_timeout(
-            &(Ipv4Addr::LOCALHOST, port).into(),
-            Duration::from_secs(2),
-        )?;
+        // QOIN_NODE_HOST points a weaver at a remote node (rpc.finux.tech's VPS).
+        // Unset means this computer, as before.
+        let host =
+            std::env::var("QOIN_NODE_HOST").unwrap_or_else(|_| Ipv4Addr::LOCALHOST.to_string());
+        let addr = (host.as_str(), port)
+            .to_socket_addrs()?
+            .next()
+            .ok_or(ErrorKind::AddrNotAvailable)?;
+        let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
         setup(&s)?;
         send(&mut s, cmd)?;
         read(s)

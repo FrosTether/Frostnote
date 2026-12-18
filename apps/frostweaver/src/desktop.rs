@@ -96,7 +96,7 @@ impl Job {
                                 .map_err(err)?;
                         }
                         phase::Tick::Hash => events.send(Event::Hash).map_err(err)?,
-                        phase::Tick::Check => {}
+                        phase::Tick::Share | phase::Tick::Check => {}
                     }
                     Ok(())
                 })?;

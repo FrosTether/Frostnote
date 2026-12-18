@@ -1,4 +1,9 @@
 //! One CPU worker. A finite job ends after COUNT blocks or on cancellation.
+//!
+//! Remote weaving: set QOIN_NODE_HOST to the node's host and QOIN_WALLET to an
+//! encrypted QoinLocker wallet file. The weaver then signs in with hello + job
+//! instead of the loopback-only template command, and LOCK must be that
+//! wallet's address.
 mod phase;
 use qoin_consensus::{parse_hash, Block};
 use qoin_p2p::rpc;
@@ -21,6 +26,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let status = rpc(port, "status")?;
     let net = parse_hash(status.split_whitespace().nth(1).ok_or("network")?)?;
     let miner = parse_hash(&args[2])?;
+    let key = match std::env::var_os("QOIN_WALLET") {
+        Some(file) => {
+            let sk = qoin_wallet::unlock(
+                std::path::Path::new(&file),
+                qoin_wallet::password()?.as_bytes(),
+            )?;
+            if qoin_wallet::address(&sk)? != miner {
+                return Err("LOCK is not this wallet's address".into());
+            }
+            Some(sk)
+        }
+        None => None,
+    };
     let mut w = Worker::default();
     w.full = env::var_os("QOIN_FULL").is_some();
     let rest: u64 = env::var("QOIN_REST_MS")
@@ -35,7 +53,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             "-".into()
         };
-        let raw = rpc(port, &format!("template {} {tx}", args[2]))?;
+        let raw = match &key {
+            None => rpc(port, &format!("template {} {tx}", args[2]))?,
+            Some(sk) => {
+                let challenge = parse_hash(&rpc(port, "hello")?)?;
+                let msg = [
+                    b"QTST_WEAVER_JOB_V1".as_slice(),
+                    &net[..],
+                    &challenge[..],
+                    tx.as_bytes(),
+                ]
+                .concat();
+                let sig = qoin_crypto::sign(qoin_crypto::ML, sk, &msg)?;
+                let public = qoin_crypto::public(qoin_crypto::ML, sk)?;
+                rpc(
+                    port,
+                    &format!(
+                        "job {} {tx} {} {}",
+                        hex::encode(public),
+                        hex::encode(challenge),
+                        hex::encode(sig)
+                    ),
+                )?
+            }
+        };
         let mut b = Block::parse(&hex::decode(raw)?)?;
         if b.miner != miner || b.tx.as_ref().map_or("-".into(), |t| hex::encode(t.bytes())) != tx {
             return Err("template mismatch".into());
@@ -51,6 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         solved
                     ),
                     phase::Tick::Hash => hashes += 1,
+                    phase::Tick::Share => println!("share accepted"),
                     _ => {}
                 }
                 Ok(())

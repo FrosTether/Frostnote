@@ -200,6 +200,23 @@ fn frost_solid(
     }
 }
 
+// Ambient animation only. Never drive the miner or reproduce a 40 Hz flash.
+fn light_level(ms: u32) -> u8 {
+    let phase = (ms % 6000) as f32 * std::f32::consts::TAU / 6000.;
+    (10. + 8. * (1. - phase.cos())).round() as u8
+}
+
+#[test]
+fn light_pulse_is_slow_and_bounded() {
+    assert_eq!(light_level(0), 10);
+    assert_eq!(light_level(3000), 26);
+    assert_eq!(light_level(6000), 10);
+    for t in 0..6000 {
+        assert!((10..=26).contains(&light_level(t)));
+        assert!(light_level(t).abs_diff(light_level(t + 33)) <= 1);
+    }
+}
+
 fn frost_closing_faces(ms: u32) -> usize {
     if ms < 296_000 {
         8
@@ -258,6 +275,7 @@ struct Desk {
     seconds: f64,
     viewed: u64,
     follow: bool,
+    light_pulse: bool,
     selected: Option<Block>,
     tape: String,
     peer_info: String,
@@ -306,6 +324,7 @@ impl Desk {
             seconds: 0.,
             viewed: 0,
             follow: true,
+            light_pulse: false,
             selected: None,
             tape: String::new(),
             peer_info: String::new(),
@@ -545,6 +564,18 @@ impl Desk {
         } else {
             mid
         };
+        if self.light_pulse && self.online {
+            if let Some((_, second, _, solved, _)) = live {
+                let hue = if solved { gold } else if second { HEAT } else { CYAN };
+                let alpha = light_level(ms);
+                for layer in 0..4 {
+                    let color = Color32::from_rgba_unmultiplied(
+                        hue.r(), hue.g(), hue.b(), alpha / 2,
+                    );
+                    p.circle_filled(right, radius * (1.16 - layer as f32 * 0.17), color);
+                }
+            }
+        }
         let angle = (ms as f32 / 1000.) * 0.22;
         if let Some(id) = parent {
             frost_solid(&p, left, radius, angle, 12, CYAN);
@@ -752,6 +783,8 @@ impl Desk {
  match self.tab{
  0=>{
  ui.horizontal_wrapped(|ui|{
+ ui.checkbox(&mut self.light_pulse,"Soft light pulse")
+     .on_hover_text("Slow six-second glow during a live round. Cyan for writing, orange for solving and gold for a pending proof.");
  ui.label("Payout lock");ui.monospace(if self.owner.is_empty(){"Open QoinLocker first"}else{&self.owner});
  });
  ui.label(&self.balance);
@@ -892,6 +925,7 @@ fn render_round_before_first_block() {
         (true, 0, false),
         (true, 149, true),
     ] {
+        desk.light_pulse = true;
         desk.live = Some(([55; 32], part_b, sec, solved, Instant::now()));
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(980., 735.))),

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The encrypted wallet is exported by hand; never copied to cloud backup. -->
+<data-extraction-rules>
+    <cloud-backup><exclude domain="file" path="." /><exclude domain="sharedpref" path="." /></cloud-backup>
+    <device-transfer><exclude domain="file" path="." /></device-transfer>
+</data-extraction-rules>

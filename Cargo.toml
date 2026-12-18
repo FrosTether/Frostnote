@@ -12,6 +12,7 @@ members = [
     "apps/qoinlocker",
     "apps/frostweaver",
     "apps/icelynx",
+    "apps/qoin-android",
 ]
 
 [workspace.package]

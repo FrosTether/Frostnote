@@ -1,0 +1,21 @@
+[package]
+name = "qoin-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JNI library shared by the Qoin.me and QoinWeaver Android apps"
+
+[lib]
+name = "qoin_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hex.workspace = true
+qoin-consensus = { path = "../../crates/qoin-consensus" }
+qoin-primitives = { path = "../../crates/qoin-primitives" }
+qoin-pow = { path = "../../crates/qoin-pow" }
+qoin-p2p = { path = "../../crates/qoin-p2p" }
+qoin-wallet = { path = "../../crates/qoin-wallet" }
+qoin-crypto = { path = "../../crates/qoin-crypto" }
+jni = "=0.21.1"
+zeroize.workspace = true

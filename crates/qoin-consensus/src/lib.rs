@@ -592,6 +592,29 @@ mod qtst_tests {
         assert_eq!(candidate(&s, p), Err("expired or wrong spend anchor"));
     }
     #[test]
+    fn waveform_is_not_mint_authority() {
+        let s = State::new(qtst());
+        let mut b = s.template([1; 32], None, s.timestamp + 300).unwrap();
+        let mut worker = qoin_pow::Worker::default();
+        assert_eq!(s.verify(&b, &mut worker), Err("unsealed QTST challenge"));
+
+        // Even the exact canonical Part A digest and a valid seal cannot
+        // authorize issuance without proof of work.
+        let digest = qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false);
+        b.seal([7; 32], digest);
+        let invalid_nonce = (0..128u64)
+            .find(|nonce| {
+                b.h.nonce = *nonce;
+                !worker.valid(&b.h, &s.net).unwrap()
+            })
+            .expect("find a nonce that fails the target");
+        b.h.nonce = invalid_nonce;
+        assert_eq!(s.verify(&b, &mut worker), Err("invalid RandomX proof"));
+        assert_eq!(s.issued, 0);
+        assert!(s.coins.is_empty());
+    }
+
+    #[test]
     fn difficulty_rules() {
         let mut s = State::new(qtst());
         let t = s.timestamp;

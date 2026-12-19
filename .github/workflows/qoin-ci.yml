@@ -28,7 +28,13 @@ jobs:
       - name: Compile release binaries
         run: cargo build --locked --release --workspace --features frostweaver/desktop
       - name: Independent Python waveform verification
-        run: /usr/bin/python3 scripts/test-frostnote.py
+        run: |
+          /usr/bin/python3 scripts/test-frostnote.py
+          target/release/qoin-node --om-qlc > "$RUNNER_TEMP/OM.QLC"
+          target/release/qoin-node --verify-om "$RUNNER_TEMP/OM.QLC"
+          /usr/bin/python3 scripts/frostwavs.py "$RUNNER_TEMP/OM.QLC"
+          set -o pipefail
+          target/release/qoin-node --render-om | target/release/qoin-node --verify-om-wav /dev/stdin
       - name: Package local development suite
         run: |
           mkdir -p dist/qoin/bin

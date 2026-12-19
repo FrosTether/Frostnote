@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#060a10">
+<title>FrostNoise to FrostWave · Finux</title>
+<meta name="claude:search" content="An animated visual of seven network nodes each emitting a pink and brown noise stream that drifts inward, merges into one line and settles into a stereo sine wave. The wave runs through a 40 Hz sync, binaural offset stages and a closing sync, then a new round begins. Dark, icy cyan and amber canvas animation, like an oscilloscope or audio visualizer. Tap to pause.">
+<style>
+:root{--ice:#3de7fa;--amber:#ffc178;--ink:#f3f8ff;--dim:#9cabbe;--bg:#060a10}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);overflow:hidden;font:16px/1.45 system-ui,sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:manipulation}
+header,footer{position:fixed;left:0;right:0;padding:max(14px,env(safe-area-inset-top)) 18px 0;pointer-events:none}
+header{top:0;display:flex;justify-content:space-between;color:var(--dim);font:600 12px ui-monospace,monospace;letter-spacing:.12em}
+header b{color:var(--ice)}
+footer{bottom:0;padding:0 16px max(14px,env(safe-area-inset-bottom))}
+#stage{font-size:clamp(22px,6vw,40px);font-weight:700;letter-spacing:-.03em;line-height:1.1}
+#detail{color:#c9d5e4;font-size:clamp(13px,3.4vw,16px);min-height:1.45em;margin:.25em 0 .7em}
+#chips{display:flex;gap:4px;margin-bottom:.7em}
+#chips span{flex:1;min-width:0;padding:5px 2px;border-top:2px solid #293340;color:#66768a;font:600 10px ui-monospace,monospace;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .3s,border-color .3s}
+#chips span.on{color:var(--ink);border-color:var(--ice)}
+#chips span.done{color:var(--dim);border-color:#3a6c78}
+small{display:block;color:#66768a;font-size:11px;line-height:1.4}
+#play{pointer-events:auto;position:fixed;right:14px;bottom:calc(max(14px,env(safe-area-inset-bottom)) + 150px);width:44px;height:44px;border-radius:50%;border:1px solid #293340;background:#0b131dcc;color:var(--ink);font-size:16px}
+@media (min-width:760px){footer{left:50%;right:auto;transform:translateX(-50%);width:720px}#play{bottom:40px;right:28px}}
+</style>
+<canvas id="c" aria-label="Animation of network nodes producing FrostNoise that merges into the FrostWave"></canvas>
+<header><span><b>FINUX / QOIN</b></span><span>SEE.FINUX.TECH</span></header>
+<button id="play" aria-label="Pause">❚❚</button>
+<footer>
+  <div id="stage">FrostNoise</div>
+  <div id="detail">&nbsp;</div>
+  <div id="chips" aria-hidden="true"></div>
+  <small>Illustration running in your browser. Node seeds are random and no chain data is read. FrostNoise uses the protocol's own generator, but in the protocol it is witness texture and never part of block audio. Frequencies are slowed down so the eye can follow them.</small>
+</footer>
+<script>
+"use strict";
+(function () {
+  // ---- FrostNoise: port of qoin-consensus witness::FrostNoise (SplitMix64 white, pink rows, leaky brown).
+  var M64 = (1n << 64n) - 1n, NOISE_PEAK = 2048;
+  function FrostNoise(seedBytes) {
+    var rng = 0n;
+    for (var i = 7; i >= 0; i--) rng = (rng << 8n) | BigInt(seedBytes[i]);
+    this.rng = rng; this.rows = new Array(12); this.frame = 0; this.brown = 0;
+    for (var j = 0; j < 12; j++) this.rows[j] = this.white();
+  }
+  FrostNoise.prototype.white = function () {
+    this.rng = (this.rng + 0x9e3779b97f4a7c15n) & M64;
+    var z = this.rng;
+    z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & M64;
+    z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & M64;
+    z ^= z >> 31n;
+    return Number(BigInt.asIntN(16, z >> 48n));
+  };
+  FrostNoise.prototype.next = function () {
+    this.frame = (this.frame + 1) >>> 0;
+    var row = this.frame === 0 ? 32 : 31 - Math.clz32(this.frame & -this.frame);
+    if (row < 12) this.rows[row] = this.white();
+    var sum = 0;
+    for (var i = 0; i < 12; i++) sum += this.rows[i];
+    var pink = Math.trunc((sum + this.white()) / 4);
+    var w = this.white();
+    this.brown += Math.trunc((w - this.brown) / 64);
+    var v = Math.trunc((pink + 4 * this.brown) / 16);
+    return Math.max(-NOISE_PEAK, Math.min(NOISE_PEAK, v));
+  };
+  function seed() { var b = new Uint8Array(8); crypto.getRandomValues(b); return b; }
+  function hex(b) { var s = ""; for (var i = 0; i < 4; i++) s += (b[i] < 16 ? "0" : "") + b[i].toString(16); return s; }
+
+  // ---- Protocol constants used for labels (docs/FROSTNOTE.md).
+  var CARRIERS = [174, 285, 396, 417, 528, 639, 741, 852, 963];
+  var STAGES = [
+    { key: "noise", label: "NOISE", d: 8 },
+    { key: "merge", label: "MERGE", d: 4.5 },
+    { key: "syncA", label: "SYNC", d: 2.2, hz: 40 },
+    { key: "b1", label: "+4.00", d: 3.2, off: 4.0, range: "4–77 s" },
+    { key: "b2", label: "+7.83", d: 3.2, off: 7.83, range: "77–150 s" },
+    { key: "b3", label: "+10/11", d: 3.6, range: "150–296 s" },
+    { key: "syncB", label: "SYNC", d: 2.2, hz: 40 },
+    { key: "fade", label: "", d: 2.2 }
+  ];
+  var CYCLE = 0; STAGES.forEach(function (s) { s.t0 = CYCLE; CYCLE += s.d; });
+
+  var cv = document.getElementById("c"), ctx = cv.getContext("2d");
+  var elStage = document.getElementById("stage"), elDetail = document.getElementById("detail");
+  var elChips = document.getElementById("chips"), btn = document.getElementById("play");
+  var reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  STAGES.slice(0, 7).forEach(function (s) { var e = document.createElement("span"); e.textContent = s.label; elChips.appendChild(e); });
+  var chips = elChips.children;
+
+  var W = 0, H = 0, DPR = 1, geo = {};
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = innerWidth; H = innerHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    var portrait = H > W;
+    var cy = portrait ? H * 0.40 : H * 0.44;
+    geo = { cx: W / 2, cy: cy, R: Math.min(W * (portrait ? 0.38 : 0.30), H * 0.30), x0: W * 0.06, x1: W * 0.94, A: Math.min(H * 0.11, W * 0.16, 90) };
+    layoutNodes();
+  }
+
+  // ---- Nodes
+  var NODE_NAMES = ["frost-qore", "icelynx", "frost-qore", "icelynx", "frost-qore", "icelynx", "frost-qore"];
+  var nodes = [], particles = [], cycleSeed, carrier, finalOff, mergeNoise;
+  var LINE_N = 180, line = new Float32Array(LINE_N);
+  function newCycle() {
+    nodes = NODE_NAMES.map(function (name, i) {
+      var s = seed();
+      return { name: name, seed: s, noise: new FrostNoise(s), hist: new Float32Array(48), hi: 0, hue: 182 + i * 6, x: 0, y: 0, a: 0, level: 0 };
+    });
+    cycleSeed = seed();
+    carrier = CARRIERS[(cycleSeed[0] + cycleSeed[1] * 256) % 9];
+    finalOff = (cycleSeed[2] & 1) ? 11.11 : 10.10;
+    var ms = new Uint8Array(8);
+    nodes.forEach(function (n) { for (var k = 0; k < 8; k++) ms[k] ^= n.seed[k]; });
+    mergeNoise = new FrostNoise(ms);
+    line.fill(0);
+    particles.length = 0;
+    layoutNodes();
+  }
+  function layoutNodes() {
+    nodes.forEach(function (n, i) {
+      n.a = -Math.PI / 2 + (i / nodes.length) * Math.PI * 2;
+      n.x = geo.cx + Math.cos(n.a) * geo.R; n.y = geo.cy + Math.sin(n.a) * geo.R;
+    });
+  }
+
+  // ---- Clock
+  var t = 0, last = performance.now(), playing = true;
+  btn.onclick = cv.onclick = function () { playing = !playing; btn.textContent = playing ? "❚❚" : "▶"; btn.setAttribute("aria-label", playing ? "Pause" : "Play"); last = performance.now(); };
+  addEventListener("resize", resize);
+
+  function stageAt(tt) { for (var i = STAGES.length - 1; i >= 0; i--) if (tt >= STAGES[i].t0) return i; return 0; }
+  function ease(x) { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); }
+
+  var lastStage = -1, waveT = 0;
+  function setText(si) {
+    if (si === lastStage) return;
+    lastStage = si;
+    var s = STAGES[si], txt = "", det = "";
+    if (s.key === "noise") { txt = "FrostNoise"; det = nodes.length + " nodes each seed their own pink and brown noise stream"; }
+    else if (s.key === "merge") { txt = "Merging"; det = "The streams fold into one line and settle into a tone"; }
+    else if (s.key === "syncA" || s.key === "syncB") { txt = "FrostWave · FrostSync"; det = "40 Hz, identical in both ears, " + (s.key === "syncA" ? "first" : "last") + " four seconds"; }
+    else if (s.key === "b1" || s.key === "b2") { txt = "FrostWave · " + carrier + " Hz"; det = "Right ear " + s.off.toFixed(2) + " Hz higher, seconds " + s.range; }
+    else if (s.key === "b3") { txt = "FrostWave · " + carrier + " Hz"; det = "Right ear " + finalOff.toFixed(2) + " Hz higher, seconds " + s.range; }
+    else { txt = "Resolved tone " + carrier + " + " + finalOff.toFixed(2) + " Hz"; det = "Block seed " + hex(cycleSeed) + "… a new round begins"; }
+    elStage.textContent = txt; elDetail.textContent = det;
+    for (var i = 0; i < chips.length; i++) chips[i].className = i < si ? "done" : i === si ? "on" : "";
+  }
+
+  // ---- Frame
+  function frame(now) {
+    var dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (playing) { t += dt; if (t >= CYCLE) { t -= CYCLE; newCycle(); } }
+    var si = stageAt(t), s = STAGES[si], key = s.key;
+    setText(si);
+    var p = (t - s.t0) / s.d;
+
+    // emission strength and merge factor m (0 = noise, 1 = wave)
+    var emit = key === "noise" ? ease(p * 3) : key === "merge" ? 1 - ease(p * 1.6) : 0;
+    var m = key === "noise" ? 0 : key === "merge" ? ease(p) : key === "fade" ? 1 : 1;
+    var vis = key === "fade" ? 1 - ease(p) : 1;
+    var nodeVis = key === "noise" || key === "merge" ? 1 : key === "fade" ? ease(p) * 0.6 : 0.25;
+
+    // background fade (trails)
+    ctx.fillStyle = reduce ? "rgb(6,10,16)" : "rgba(6,10,16,0.32)";
+    ctx.fillRect(0, 0, W, H);
+
+    if (playing) stepNoise(dt, emit, m);
+    drawNodes(nodeVis);
+    drawParticles(dt, m);
+    if (playing) waveT += dt;
+    drawLine(key, p, m, vis, s);
+    requestAnimationFrame(frame);
+  }
+
+  function stepNoise(dt, emit, m) {
+    var perNode = Math.max(1, Math.round(dt * 90));
+    var cap = reduce ? 160 : (W < 600 ? 420 : 700);
+    nodes.forEach(function (n) {
+      for (var k = 0; k < perNode; k++) {
+        var v = n.noise.next() / NOISE_PEAK;
+        n.hist[n.hi] = v; n.hi = (n.hi + 1) % n.hist.length;
+        n.level += (Math.abs(v) - n.level) * 0.1;
+        if (emit > 0 && particles.length < cap && Math.random() < emit * 0.35) {
+          var ang = Math.atan2(geo.cy - n.y, geo.cx - n.x) + v * 1.4;
+          var sp = 50 + 90 * Math.abs(v) + 30 * Math.random();
+          particles.push({ x: n.x, y: n.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, v: v, hue: n.hue, life: 0, tx: geo.x0 + Math.random() * (geo.x1 - geo.x0) });
+        }
+      }
+    });
+    // merged line: shift in new merged samples
+    var shift = Math.max(1, Math.round(dt * 60));
+    for (var j = 0; j < shift; j++) {
+      line.copyWithin(0, 1);
+      line[LINE_N - 1] = mergeNoise.next() / NOISE_PEAK;
+    }
+  }
+
+  function drawNodes(alpha) {
+    if (alpha <= 0.01) return;
+    var r0 = Math.max(10, Math.min(18, geo.R * 0.1));
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = "600 9px ui-monospace,monospace"; ctx.textAlign = "center";
+    nodes.forEach(function (n) {
+      // spokes to centre
+      ctx.strokeStyle = "hsla(" + n.hue + ",80%,60%,0.10)"; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(geo.cx, geo.cy); ctx.stroke();
+      // noise ring: radial spikes from recent samples
+      ctx.strokeStyle = "hsla(" + n.hue + ",90%,70%,0.85)"; ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      for (var i = 0; i < n.hist.length; i++) {
+        var a = (i / n.hist.length) * Math.PI * 2, v = n.hist[(n.hi + i) % n.hist.length];
+        var rr = r0 + 2 + Math.abs(v) * r0 * 2.4;
+        var x = n.x + Math.cos(a) * rr, y = n.y + Math.sin(a) * rr;
+        i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      }
+      ctx.closePath(); ctx.stroke();
+      // core
+      var g = ctx.createRadialGradient(n.x, n.y, 0, n.x, n.y, r0 * 1.6);
+      g.addColorStop(0, "hsla(" + n.hue + ",100%,85%," + (0.6 + n.level) + ")");
+      g.addColorStop(1, "hsla(" + n.hue + ",100%,50%,0)");
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(n.x, n.y, r0 * 1.6, 0, 7); ctx.fill();
+      ctx.fillStyle = "#0b131d"; ctx.beginPath(); ctx.arc(n.x, n.y, r0 * 0.55, 0, 7); ctx.fill();
+      ctx.fillStyle = "rgba(156,171,190,.9)";
+      var ly = n.y + (Math.sin(n.a) > 0.2 ? r0 * 3.6 + 6 : -r0 * 3.4 - 2);
+      ctx.fillText(n.name.toUpperCase(), n.x, ly);
+    });
+    ctx.restore();
+  }
+
+  function drawParticles(dt, m) {
+    var cx = geo.cx, cy = geo.cy;
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    for (var i = particles.length - 1; i >= 0; i--) {
+      var q = particles[i];
+      if (playing) {
+        q.life += dt;
+        // pull toward centre, then (during merge) toward its slot on the line
+        var tx = m > 0 ? q.tx : cx, ty = cy;
+        var dx = tx - q.x, dy = ty - q.y, d = Math.hypot(dx, dy) + 1e-3;
+        var pull = 60 + 220 * m;
+        q.vx += (dx / d) * pull * dt + (Math.random() - 0.5) * 120 * Math.abs(q.v) * dt * (1 - m);
+        q.vy += (dy / d) * pull * dt + (Math.random() - 0.5) * 120 * Math.abs(q.v) * dt * (1 - m);
+        q.vx *= 1 - 1.6 * dt; q.vy *= 1 - 1.6 * dt;
+        q.x += q.vx * dt; q.y += q.vy * dt;
+        if (d < 6 + 20 * m || q.life > 6) { particles.splice(i, 1); continue; }
+      }
+      var a = Math.min(1, q.life * 3) * 0.75;
+      ctx.fillStyle = "hsla(" + q.hue + ",100%," + (70 + 20 * Math.abs(q.v)) + "%," + a + ")";
+      ctx.fillRect(q.x - 1.1, q.y - 1.1, 2.2, 2.2);
+    }
+    ctx.restore();
+  }
+
+  function drawLine(key, p, m, vis, s) {
+    var x0 = geo.x0, x1 = geo.x1, cy = geo.cy, A = geo.A;
+    // energy of the merged noise grows as particles arrive
+    var tNoise = STAGES[0];
+    var energy = key === "noise" ? ease(p * 1.1) : 1;
+    // wave parameters (display-scaled)
+    var sync = key === "syncA" || key === "syncB";
+    var off = key === "b1" ? 4.0 : key === "b2" ? 7.83 : key === "b3" ? finalOff : key === "fade" ? finalOff : 0;
+    var carrierCycles = sync ? 3 : 7 + CARRIERS.indexOf(carrier) * 0.6;
+    var beatCycles = off ? off / 4.0 * 0.75 : 0;       // across the window
+    var scroll = waveT * (sync ? 2.2 : 1.1);
+    var beatScroll = waveT * (off ? off / 4.0 : 0) * 0.45;
+    var showWave = key !== "noise";
+    var waveAmt = key === "merge" ? ease(p) : showWave ? 1 : 0;
+
+    function noiseY(i) { return line[i] * A * 1.6 * energy; }
+    function chan(u, right) {
+      var ph = u * carrierCycles * 2 * Math.PI - scroll * 2 * Math.PI;
+      if (right && off) ph += (u * beatCycles - beatScroll) * 2 * Math.PI;
+      return Math.sin(ph);
+    }
+
+    ctx.save();
+    ctx.globalAlpha = vis;
+    ctx.lineJoin = "round";
+    // axis
+    ctx.strokeStyle = "rgba(41,51,64,0.8)"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x0, cy); ctx.lineTo(x1, cy); ctx.stroke();
+
+    var N = LINE_N;
+    function path(fn) {
+      ctx.beginPath();
+      for (var i = 0; i < N; i++) {
+        var u = i / (N - 1), x = x0 + u * (x1 - x0);
+        var y = cy - fn(u, i);
+        i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      }
+    }
+    var taper = function (u) { return Math.sin(Math.PI * u) * 0.85 + 0.15; };
+
+    if (!sync && waveAmt > 0 && off) {
+      // stereo: left ice, right amber
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = "rgba(61,231,250," + 0.75 * waveAmt + ")";
+      path(function (u, i) { return ((1 - waveAmt) * noiseY(i) + waveAmt * chan(u, false) * A * 0.8) * taper(u); }); ctx.stroke();
+      ctx.strokeStyle = "rgba(255,193,120," + 0.75 * waveAmt + ")";
+      path(function (u, i) { return ((1 - waveAmt) * noiseY(i) + waveAmt * chan(u, true) * A * 0.8) * taper(u); }); ctx.stroke();
+      // beat envelope (what the two ears add up to)
+      ctx.lineWidth = 2.4; ctx.shadowColor = "#bff6ff"; ctx.shadowBlur = reduce ? 0 : 12;
+      ctx.strokeStyle = "rgba(243,248,255," + 0.9 * waveAmt + ")";
+      path(function (u) { return Math.abs(Math.cos(Math.PI * (u * beatCycles - beatScroll))) * A * 1.15 * taper(u); }); ctx.stroke();
+      path(function (u) { return -Math.abs(Math.cos(Math.PI * (u * beatCycles - beatScroll))) * A * 1.15 * taper(u); }); ctx.stroke();
+    } else {
+      // noise, merge (no offset yet) or FrostSync: single line
+      var wa = waveAmt;
+      ctx.lineWidth = sync ? 2.6 : 1.8;
+      ctx.shadowColor = sync ? "#ffffff" : "#3de7fa"; ctx.shadowBlur = reduce ? 0 : (sync ? 16 : 8);
+      ctx.strokeStyle = sync ? "rgba(243,248,255,0.95)" : "rgba(160,238,255," + (0.35 + 0.6 * Math.max(energy * (1 - wa), wa)) + ")";
+      path(function (u, i) { return ((1 - wa) * noiseY(i) + wa * chan(u, false) * A * 0.9) * taper(u); }); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  resize();
+  newCycle();
+  requestAnimationFrame(frame);
+})();
+</script>
+</html>

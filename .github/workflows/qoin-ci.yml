@@ -30,15 +30,15 @@ jobs:
       - name: Independent Python waveform verification
         run: |
           /usr/bin/python3 scripts/test-frostnote.py
-          target/release/qoin-node --om-qlc > "$RUNNER_TEMP/OM.QLC"
-          target/release/qoin-node --verify-om "$RUNNER_TEMP/OM.QLC"
+          target/release/frost-qore --om-qlc > "$RUNNER_TEMP/OM.QLC"
+          target/release/frost-qore --verify-om "$RUNNER_TEMP/OM.QLC"
           /usr/bin/python3 scripts/frostwavs.py "$RUNNER_TEMP/OM.QLC"
           set -o pipefail
-          target/release/qoin-node --render-om | target/release/qoin-node --verify-om-wav /dev/stdin
+          target/release/frost-qore --render-om | target/release/frost-qore --verify-om-wav /dev/stdin
       - name: Package local development suite
         run: |
           mkdir -p dist/qoin/bin
-          for exe in qoin-node frostweaver icelynx qoinlocker qoin-tape-b qoin-identity qoin-desktop; do
+          for exe in frost-qore frostweaver icelynx qoinlocker qoin-tape-b qoin-identity qoin-desktop; do
             cp "target/release/$exe" dist/qoin/bin/
           done
           cp -a start.sh scripts docs README.md LICENSE-* dist/qoin/

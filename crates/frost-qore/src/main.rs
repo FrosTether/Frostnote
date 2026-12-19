@@ -384,7 +384,7 @@ fn main() -> R<()> {
         return Ok(());
     }
     if a.len() != 4 {
-        return Err("qoin-node DATA_ROOT PORT NETWORK_HEX|QTST|QOIN-RC".into());
+        return Err("frost-qore DATA_ROOT PORT NETWORK_HEX|QTST|QOIN-RC".into());
     }
     let net = if matches!(a[3].as_str(), "QOIN-RC" | "QOIN-RC-EMPTY") {
         mainnet_id()

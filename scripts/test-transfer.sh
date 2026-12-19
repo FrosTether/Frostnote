@@ -6,7 +6,7 @@ export PATH="$root/target/release:$root/bin:$PATH"
 unset QOIN_FULL
 if [[ ${QOIN_NETWORK:-QTST} == QTST ]]; then exec python3 -u "$root/scripts/test-clock.py"; fi
 [[ ${QOIN_NETWORK:-QDEV} =~ ^(QDEV|QTST)$ ]] || exit 1
-for exe in qoin-node qoinlocker frostweaver icelynx qoin-tape-b; do
+for exe in frost-qore qoinlocker frostweaver icelynx qoin-tape-b; do
   [[ -x "$root/target/release/$exe" || -x "$root/bin/$exe" ]] || { echo "Build first with scripts/build-linux.sh"; exit 1; }
 done
 run=$(mktemp -d "${QOIN_RUN_PARENT:-$PWD}/${QOIN_NETWORK:-QDEV}.XXXXXXXX")

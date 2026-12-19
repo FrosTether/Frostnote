@@ -11,7 +11,7 @@ exec 9>>"$dir/.session.lock"
 flock -n 9 || { echo 'Data directory already in use'; exit 1; }
 if [[ "$mode" == QTST ]]; then
   export QTST_RECEIPTS="$dir/clock"
-  net=$(qoin-node --qtst-id)
+  net=$(frost-qore --qtst-id)
   if [[ -f "$dir/network" && "$(cat "$dir/network")" != "$net" ]]; then
     echo "Wrong data directory for QTST"; exit 1
   fi
@@ -21,12 +21,12 @@ else
     (set -C; python3 -c 'import secrets; print(secrets.token_hex(32))' >"$dir/network")
   fi
   net=$(cat "$dir/network")
-  [[ "$net" != "$(qoin-node --qtst-id)" ]] || { echo 'Set QOIN_NETWORK=QTST'; exit 1; }
+  [[ "$net" != "$(frost-qore --qtst-id)" ]] || { echo 'Set QOIN_NETWORK=QTST'; exit 1; }
 fi
 a=${QOIN_PORT_A:-38471}
 b=${QOIN_PORT_B:-38472}
-qoin-node "$dir/A" "$a" "$net" >"$dir/A-$$.log" 2>&1 & pa=$!
-qoin-node "$dir/B" "$b" "$net" >"$dir/B-$$.log" 2>&1 & pb=$!
+frost-qore "$dir/A" "$a" "$net" >"$dir/A-$$.log" 2>&1 & pa=$!
+frost-qore "$dir/B" "$b" "$net" >"$dir/B-$$.log" 2>&1 & pb=$!
 relay_pid=
 cleanup(){ if [[ -n $relay_pid ]]; then kill "$relay_pid" 2>/dev/null || true; wait "$relay_pid" 2>/dev/null || true; fi; kill "$pa" "$pb" 2>/dev/null || true; wait "$pa" "$pb" 2>/dev/null || true; }
 trap cleanup EXIT

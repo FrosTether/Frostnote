@@ -24,7 +24,7 @@ pw=(secrets.token_hex(24)+"\n").encode()
 with tempfile.TemporaryDirectory() as d:
     os.environ["XDG_DATA_HOME"]=d
     os.chdir(d)
-    run("qoin-node","old",a,old,reject="retired")
+    run("frost-qore","old",a,old,reject="retired")
     print("PASS retired QTST rejected")
     for cycle in range(2):
         proc=subprocess.Popen(["bash",root/"start.sh"])

@@ -6,7 +6,7 @@ Running Frost-Qore or IceLynx, relaying blocks and hosting Soundforms help propa
 
 The QOIN-RC profile is for verification only. Its disposable proof fixture has no monetary value. Production activation is disabled. Cloudzy is the intended first host. The supplied systemd unit runs under a dynamic non-root account and has no automatic install target. RPC is loopback only. Do not expose it or enable this candidate as a public service.
 
-Run `cargo build --release --locked -p qoin-node -p qoinlocker -p icelynx -p frostweaver` and `python3 scripts/test-mainnet-rc.py`. Copy `scripts/qoinlocker-ui.py` beside qoinlocker for desktop use with Python 3 and Tk. Only FMQRC001 candidate exports are supported. Use disposable keys. The Android preview stores only a public ID.
+Run `cargo build --release --locked -p frost-qore -p qoinlocker -p icelynx -p frostweaver` and `python3 scripts/test-mainnet-rc.py`. Copy `scripts/qoinlocker-ui.py` beside qoinlocker for desktop use with Python 3 and Tk. Only FMQRC001 candidate exports are supported. Use disposable keys. The Android preview stores only a public ID.
 
 ## Development network
 

@@ -811,6 +811,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "frost-qore"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "hex",
+ "qoin-consensus",
+ "qoin-p2p",
+ "qoin-pow",
+ "qoin-primitives",
+]
+
+[[package]]
 name = "frostweaver"
 version = "0.2.0-alpha.1"
 dependencies = [
@@ -2067,17 +2078,6 @@ dependencies = [
  "hex",
  "sha3",
  "zeroize",
-]
-
-[[package]]
-name = "qoin-node"
-version = "0.2.0-alpha.1"
-dependencies = [
- "hex",
- "qoin-consensus",
- "qoin-p2p",
- "qoin-pow",
- "qoin-primitives",
 ]
 
 [[package]]

@@ -13,7 +13,7 @@ if not __debug__:
     raise SystemExit("Assertions required")
 os.environ["QDEV_PASSWORD_PIPE"]="1"
 qtst=os.getenv("QOIN_NETWORK")=="QTST"
-network=subprocess.check_output(["qoin-node","--qtst-id"],text=True).strip() if qtst else secrets.token_hex(32)
+network=subprocess.check_output(["frost-qore","--qtst-id"],text=True).strip() if qtst else secrets.token_hex(32)
 pw=(secrets.token_hex(32)+"\n").encode()
 nodes={}
 def run(*args, password=None, failure=None, show=False):
@@ -33,7 +33,7 @@ def start(name):
         sock.bind(("127.0.0.1",0))
         port=sock.getsockname()[1]
     with open(name+".log","ab") as log:
-        p=subprocess.Popen(["qoin-node",name,str(port),network],stdout=log,stderr=subprocess.STDOUT)
+        p=subprocess.Popen(["frost-qore",name,str(port),network],stdout=log,stderr=subprocess.STDOUT)
     nodes[name]=p
     for _ in range(400):
         if p.poll() is not None:

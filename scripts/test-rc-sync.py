@@ -1,4 +1,4 @@
-"""Integration check using built qoin-node and icelynx binaries; no deployment."""
+"""Integration check using built frost-qore and icelynx binaries; no deployment."""
 
 import argparse
 from contextlib import contextmanager
@@ -17,7 +17,7 @@ spec.loader.exec_module(rc)
 
 @contextmanager
 def node(bin_dir, directory, profile="QOIN-RC-EMPTY"):
-    with subprocess.Popen([bin_dir / "qoin-node", directory, "0", profile],
+    with subprocess.Popen([bin_dir / "frost-qore", directory, "0", profile],
                           stdout=subprocess.PIPE, text=True) as proc:
         try:
             ready = proc.stdout.readline().split()

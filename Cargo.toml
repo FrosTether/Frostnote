@@ -8,7 +8,7 @@ members = [
     "crates/qoin-tape-b",
     "crates/qoin-p2p",
     "crates/qoin-wallet",
-    "crates/qoin-node",
+    "crates/frost-qore",
     "apps/qoinlocker",
     "apps/frostweaver",
     "apps/icelynx",

@@ -8,7 +8,7 @@ import tempfile
 import secrets
 
 bin_dir = Path("target/release")
-node = bin_dir / "qoin-node"
+node = bin_dir / "frost-qore"
 wallet = bin_dir / "qoinlocker"
 net = "909ad77603c2b2c42be20b092522b460be27abfc87fd05c691b16d9e023481ff"
 raw = bytes.fromhex(Path("scripts/rc-genesis.hex").read_text())

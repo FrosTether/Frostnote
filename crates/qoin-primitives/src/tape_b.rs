@@ -120,6 +120,60 @@ pub struct TrackWave {
     theta_inc: u32,
     alpha_inc: u32,
     alpha_offset_nhz: u64,
+    links: Option<(Link, Link)>,
+}
+
+/// Beat of the FrostSync link: the right ear sits 40 Hz above the left.
+pub const LINK_BEAT_NHZ: u64 = 40_000_000_000;
+/// A FrostSync link joins two blocks with one binaural 40 Hz sine pair.
+/// Block N ends with link(N's ID); block N+1 opens with link(its parent ID),
+/// which is the same ID, so the two four-second segments are identical.
+/// Audio only: the link is never part of a consensus commitment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub carrier_nhz: u64,
+    phase_l: u32,
+    phase_r: u32,
+    inc_l: u32,
+    inc_r: u32,
+}
+impl Link {
+    pub fn new(id: &Hash) -> Self {
+        let carrier_nhz =
+            SOLFEGGIO_HZ[(u64::from_le_bytes(id[0..8].try_into().unwrap()) % 9) as usize]
+                * 1_000_000_000;
+        Self {
+            carrier_nhz,
+            phase_l: u32::from_le_bytes(id[16..20].try_into().unwrap()),
+            phase_r: u32::from_le_bytes(id[20..24].try_into().unwrap()),
+            inc_l: phase_increment_48k(carrier_nhz),
+            inc_r: phase_increment_48k(carrier_nhz + LINK_BEAT_NHZ),
+        }
+    }
+    /// Frame k (0..192000) of the four-second link segment.
+    pub fn frame(&self, k: u32) -> [i16; 2] {
+        [
+            synth_sample_i16(self.phase_l.wrapping_add(k.wrapping_mul(self.inc_l)), &Q_LUT),
+            synth_sample_i16(self.phase_r.wrapping_add(k.wrapping_mul(self.inc_r)), &Q_LUT),
+        ]
+    }
+}
+/// SHA3-256 of the four-second link segment for this block ID.
+pub fn link_digest(id: &Hash) -> Hash {
+    let link = Link::new(id);
+    let mut h = Sha3_256::new();
+    let mut buf = [0u8; 3840];
+    let mut k = 0;
+    for _ in 0..SYNC_SECS * 50 {
+        for frame in buf.chunks_exact_mut(4) {
+            let [l, r] = link.frame(k);
+            frame[..2].copy_from_slice(&l.to_le_bytes());
+            frame[2..].copy_from_slice(&r.to_le_bytes());
+            k += 1;
+        }
+        h.update(buf);
+    }
+    h.finalize().into()
 }
 impl TrackWave {
     pub fn new(seed: &Hash) -> Self {
@@ -130,11 +184,26 @@ impl TrackWave {
             alpha_inc: phase_increment_48k(params.f_l_nhz + alpha_offset_nhz),
             params,
             alpha_offset_nhz,
+            links: None,
+        }
+    }
+    /// A track whose opening sync links to its parent and whose closing
+    /// sync links to its own block ID.
+    pub fn linked(seed: &Hash, parent: &Hash, id: &Hash) -> Self {
+        Self {
+            links: Some((Link::new(parent), Link::new(id))),
+            ..Self::new(seed)
         }
     }
     pub fn frequencies(&self, second: u32) -> (u64, u64) {
         if !(SYNC_SECS..DURATION_SECS - SYNC_SECS).contains(&second) {
-            return (40_000_000_000, 40_000_000_000);
+            return match &self.links {
+                Some((intro, outro)) => {
+                    let link = if second < SYNC_SECS { intro } else { outro };
+                    (link.carrier_nhz, link.carrier_nhz + LINK_BEAT_NHZ)
+                }
+                None => (40_000_000_000, 40_000_000_000),
+            };
         }
         let left = self.params.f_l_nhz;
         let offset = if second < 77 {
@@ -147,6 +216,14 @@ impl TrackWave {
         (left, left + offset)
     }
     pub fn frame(&self, n: u32) -> [i16; 2] {
+        if let Some((intro, outro)) = &self.links {
+            if n < SYNC_SECS * SAMPLE_RATE {
+                return intro.frame(n);
+            }
+            if n >= (DURATION_SECS - SYNC_SECS) * SAMPLE_RATE {
+                return outro.frame(n - (DURATION_SECS - SYNC_SECS) * SAMPLE_RATE);
+            }
+        }
         if n < SYNC_SECS * SAMPLE_RATE || n >= (DURATION_SECS - SYNC_SECS) * SAMPLE_RATE {
             let period = SAMPLE_RATE / SYNC_HZ;
             let phase = (((u64::from(n % period)) << 32) / u64::from(period)) as u32;
@@ -166,8 +243,10 @@ impl TrackWave {
         [synth_sample_i16(l, &Q_LUT), synth_sample_i16(r, &Q_LUT)]
     }
 }
-fn write_range(mut out: impl Write, id: &Hash, offset: u32, seconds: u32) -> io::Result<()> {
-    let track = TrackWave::new(id);
+fn write_range(out: impl Write, id: &Hash, offset: u32, seconds: u32) -> io::Result<()> {
+    write_track(out, &TrackWave::new(id), offset, seconds)
+}
+fn write_track(mut out: impl Write, track: &TrackWave, offset: u32, seconds: u32) -> io::Result<()> {
     let mut n = offset * SAMPLE_RATE;
     let mut buf = [0; 3840];
     for _ in 0..seconds * 50 {
@@ -189,6 +268,44 @@ pub fn record(id: &Hash, prev: &Hash) -> ([u8; 132], Hash) {
     let mut h = Sha3_256::new();
     write_pcm(&mut h, id, 1).expect("digest writer cannot fail");
     tape_b_record_id(id, prev, &derive_params(id), &h.finalize().into())
+}
+/// Five-minute WAV whose FrostSync links the block to its parent and child.
+pub fn write_linked_wav(
+    mut out: impl Write,
+    seed: &Hash,
+    parent: &Hash,
+    id: &Hash,
+    seconds: u32,
+) -> io::Result<()> {
+    out.write_all(&wav_header(seconds).ok_or(io::ErrorKind::InvalidInput)?)?;
+    write_track(out, &TrackWave::linked(seed, parent, id), 0, seconds)
+}
+/// Tape B record v3. Commits the block's own audio (body digests A and D)
+/// and both FrostSync links, and chains to the previous record. Display and
+/// audit data only; never consensus.
+pub fn record_v3(
+    seed: &Hash,
+    parent: &Hash,
+    id: &Hash,
+    part_a: &Hash,
+    part_b: &Hash,
+    prev: &Hash,
+) -> Hash {
+    let mut h = Sha3_256::new();
+    h.update(b"WAVENOTE_TAPE_B_REC_V3");
+    for part in [
+        seed,
+        parent,
+        id,
+        &link_digest(parent),
+        part_a,
+        part_b,
+        &link_digest(id),
+        prev,
+    ] {
+        h.update(part);
+    }
+    h.finalize().into()
 }
 pub fn validate_record(bytes: &[u8], id: &Hash, prev: &Hash) -> Option<Hash> {
     if bytes.len() != 132 {
@@ -272,6 +389,32 @@ pub fn format_tone(seed: &Hash) -> String {
 #[cfg(test)]
 mod body_tests {
     use super::*;
+    #[test]
+    fn frostsync_links_consecutive_blocks() {
+        let (net, a, b, c) = ([1u8; 32], [2u8; 32], [3u8; 32], [4u8; 32]);
+        let first = TrackWave::linked(&[10; 32], &net, &a);
+        let second = TrackWave::linked(&[11; 32], &a, &b);
+        let stranger = TrackWave::linked(&[12; 32], &c, &b);
+        let end = (DURATION_SECS - SYNC_SECS) * SAMPLE_RATE;
+        for k in [0, 1, 1199, 95_999, 191_999] {
+            assert_eq!(first.frame(end + k), second.frame(k));
+        }
+        assert_ne!(first.frame(end + 7), stranger.frame(7));
+        let (l, r) = second.frequencies(0);
+        assert_eq!(r - l, LINK_BEAT_NHZ);
+        assert_eq!(second.frame(SYNC_SECS * SAMPLE_RATE), TrackWave::new(&[11; 32]).frame(SYNC_SECS * SAMPLE_RATE));
+        assert_eq!(link_digest(&a), link_digest(&a));
+        assert_ne!(link_digest(&a), link_digest(&b));
+    }
+    #[test]
+    fn tape_record_v3_depends_on_block_audio() {
+        let z = [0u8; 32];
+        let base = record_v3(&[5; 32], &z, &[6; 32], &[7; 32], &[8; 32], &z);
+        assert_ne!(base, record_v3(&[5; 32], &z, &[6; 32], &[9; 32], &[8; 32], &z));
+        assert_ne!(base, record_v3(&[5; 32], &z, &[6; 32], &[7; 32], &[9; 32], &z));
+        assert_ne!(base, record_v3(&[5; 32], &[1; 32], &[6; 32], &[7; 32], &[8; 32], &z));
+        assert_ne!(base, record_v3(&[5; 32], &z, &[6; 32], &[7; 32], &[8; 32], &[1; 32]));
+    }
     #[test]
     fn body_digest_skips_only_frostsync() {
         let seed = [9u8; 32];

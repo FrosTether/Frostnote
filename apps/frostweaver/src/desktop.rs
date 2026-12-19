@@ -511,7 +511,8 @@ impl Desk {
         }
     }
     fn export(&mut self, play: bool) -> R<String> {
-        let id = self.selected.as_ref().ok_or("No block")?.wave_seed();
+        let block = self.selected.as_ref().ok_or("No block")?;
+        let (id, parent, block_id) = (block.wave_seed(), block.h.prev_block_id, block.h.block_id());
         let name = format!("{}.wav", hex::encode(id));
         if play {
             self.mute();
@@ -522,13 +523,13 @@ impl Desk {
                 .map_err(err)?;
             let stream = child.stdin.take().ok_or("audio pipe")?;
             thread::spawn(move || {
-                let _ = write_wav(stream, &id, 300);
+                let _ = write_linked_wav(stream, &id, &parent, &block_id, 300);
             });
             self.player = Some(child);
             Ok("Playing Tape B".into())
         } else {
             let mut f = std::fs::File::create_new(&name).map_err(err)?;
-            write_wav(&mut f, &id, 300).map_err(err)?;
+            write_linked_wav(&mut f, &id, &parent, &block_id, 300).map_err(err)?;
             f.sync_all().map_err(err)?;
             Ok(format!("Saved {name}"))
         }

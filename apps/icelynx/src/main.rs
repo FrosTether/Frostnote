@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for height in 0..count {
             let b = Block::parse(&hex::decode(rpc(port, &format!("get {height}"))?)?)?;
             state = state.verify(&b, &mut verifier)?;
-            tape = qoin_primitives::tape_b::record(&b.wave_seed(), &tape).1;
+            tape = b.tape_record(&tape);
             if hex::encode(tape) != rpc(port, &format!("tape {height}"))? {
                 return Err("bad tape".into());
             }

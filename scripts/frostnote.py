@@ -25,6 +25,7 @@ if len(LUT) != 1025:
 RATE = 48000
 CARRIERS = (174, 285, 396, 417, 528, 639, 741, 852, 963)
 OFFSETS = (4000000000, 7830000000, 10100000000, 11110000000)
+LINK_BEAT = 40 * 10**9  # FrostSync link beat; must match tape_b::LINK_BEAT_NHZ
 
 
 def seed_for(b):
@@ -42,12 +43,23 @@ def params(seed):
     return (left, left + OFFSETS[0]), (l, r)
 
 
-def pcm(seed, second):
+def inc(f):
+    return (f * 2**32 + RATE * 500000000) // (RATE * 10**9)
+
+
+def pcm(seed, second, links=None):
+    """links=(parent_id, block_id) renders the linked binaural FrostSync:
+    the opening links to the parent, the closing to this block. Without
+    links the legacy constant 40 Hz sync is rendered."""
     freq, phase = params(seed)
-    def inc(f):
-        return (f * 2**32 + RATE * 500000000) // (RATE * 10**9)
     n = np.arange(second * RATE, (second + 1) * RATE, dtype=np.int64)
-    if second < 4 or second >= 296:
+    if (second < 4 or second >= 296) and links:
+        link = links[0] if second < 4 else links[1]
+        k = n - (0 if second < 4 else 296 * RATE)
+        a, _, l, r = struct.unpack("<QQII", link[:24])
+        carrier = CARRIERS[a % 9] * 10**9
+        p = np.column_stack((l + k * inc(carrier), r + k * inc(carrier + LINK_BEAT))) & 0xffffffff
+    elif second < 4 or second >= 296:
         sync = ((n % 1200) * 2**32) // 1200
         p = np.column_stack((sync, sync))
     else:
@@ -68,15 +80,20 @@ def pcm(seed, second):
     return ((signed * 24576) >> 15).astype("<i2").tobytes()
 
 
+def links_for(block):
+    return block[24:56], H(b"WAVENOTE_TAPE_A_HDR_V2", block[:104])
+
+
 def audit(seed, wav, block=None):
     if wav.getparams()[:5] != (2, 2, RATE, 300 * RATE, "NONE"):
         raise ValueError("Expected five minutes of stereo PCM16 at 48 kHz")
+    links = links_for(block) if block is not None else None
     halves = []
     for part in range(2):
         h = hashlib.sha3_256()
         for second in range(150 * part, 150 * (part + 1)):
             data = wav.readframes(RATE)
-            if data != pcm(seed, second):
+            if data != pcm(seed, second, links):
                 raise ValueError(f"PCM mismatch at second {second}")
             if 4 <= second < 296:  # v5 commits the body, not the FrostSync
                 h.update(data)
@@ -88,7 +105,7 @@ def audit(seed, wav, block=None):
     alpha = OFFSETS[2 + (seed[24] & 1)]
     result = dict(seed=seed.hex(), frequencies_nHz=params(seed)[0],
                   resolved_tone=f"{carrier // 10**9}+{alpha // 10**9}.{alpha % 10**9 // 10**7:02}Hz",
-                  frostsync_40hz="verified",
+                  frostsync_40hz="linked" if links else "verified",
                   part_a=halves[0].hex(), part_b=halves[1].hex())
     if block is not None:
         bid = H(b"WAVENOTE_TAPE_A_HDR_V2", block[:104])

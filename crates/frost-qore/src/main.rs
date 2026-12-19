@@ -1,7 +1,7 @@
 use qoin_consensus::{mainnet_id, parse_hash, phased, qtst, Block, Payment, State, EMPTY};
 use qoin_p2p::{read, send, setup};
 use qoin_pow::Worker;
-use qoin_primitives::{monetary::display, tape_b::record, Hash};
+use qoin_primitives::{monetary::display, Hash};
 use std::{
     collections::BTreeMap,
     env,
@@ -135,7 +135,7 @@ impl Chain {
                 self.record_time(&id, &b.h.prev_block_id, clock, persist)?;
             }
         }
-        let (_, tape) = record(&b.wave_seed(), &prev);
+        let tape = b.tape_record(&prev);
         let label = format!("{:06}-{}.blk", b.h.height, hex::encode(id));
         if persist {
             let tmp = self

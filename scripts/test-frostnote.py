@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 import wave
-from frostnote import H, NET, audit, audit_active, seed_for, pcm, try_active_block
+from frostnote import H, NET, audit, audit_active, links_for, seed_for, pcm, try_active_block
 
 renderer = sys.argv.pop(1) if len(sys.argv) > 1 else "target/release/qoin-tape-b"
 
@@ -18,8 +18,14 @@ class WaveTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.file = Path(directory.name) / "fixture.wav"
 
-    def render(self, seed):
-        subprocess.run([renderer, seed.hex(), str(self.file)], check=True)
+    def render(self, seed, block=None):
+        if self.file.exists():
+            self.file.unlink()
+        extra = []
+        if block is not None:
+            parent, ident = links_for(block)
+            extra = ["300", parent.hex(), ident.hex()]
+        subprocess.run([renderer, seed.hex(), str(self.file), *extra], check=True)
 
     def check(self, seed, block=None):
         with wave.open(str(self.file), "rb") as stream:
@@ -39,6 +45,14 @@ class WaveTests(unittest.TestCase):
         self.assertEqual(sync, b"".join(pcm(b, s) for s in range(4)))
         self.assertNotEqual(pcm(a, 4), pcm(b, 4))
 
+    def test_linked_sync(self):
+        net, a, b = NET, H(b"block a"), H(b"block b")
+        closing = b"".join(pcm(H(b"seed a"), s, (net, a)) for s in range(296, 300))
+        opening = b"".join(pcm(H(b"seed b"), s, (a, b)) for s in range(4))
+        self.assertEqual(closing, opening)
+        self.assertNotEqual(opening, b"".join(pcm(H(b"seed b"), s, (b, a)) for s in range(4)))
+        self.assertEqual(pcm(H(b"seed b"), 4, (a, b)), pcm(H(b"seed b"), 4))
+
     def test_both_halves(self):
         # Synthetic envelope only. There is intentionally no proof of work.
         b = bytearray(struct.pack("<4sHHQQ32s32sQQ32sQ32s", b"QTST", 2, 257, 0,
@@ -50,7 +64,10 @@ class WaveTests(unittest.TestCase):
             stream.readframes(4 * 48000)  # FrostSync is verified, not committed
             a = H(stream.readframes(146 * 48000))
         b[56:88] = H(b"QTST_PART_A_V5", seed, a, b[144:176])
-        self.assertEqual(len(self.check(seed, b)["fn1"]), 64)
+        self.render(seed, b)  # linked FrostSync needs the sealed block ID
+        result = self.check(seed, b)
+        self.assertEqual(len(result["fn1"]), 64)
+        self.assertEqual(result["frostsync_40hz"], "linked")
         b[56] ^= 1
         with self.assertRaisesRegex(ValueError, "commitment"):
             self.check(seed, b)
@@ -78,6 +95,7 @@ class WaveTests(unittest.TestCase):
             stream.readframes(4 * 48000)
             digest = H(stream.readframes(146 * 48000))
         b[56:88] = H(b"QTST_PART_A_V5", seed, digest, b[144:176])
+        self.render(seed, b)
         active_id = H(b"WAVENOTE_TAPE_A_HDR_V2", b[:104]).hex()
         changed = bytearray(b)
         changed[96] ^= 1

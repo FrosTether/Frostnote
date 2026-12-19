@@ -307,6 +307,18 @@ impl Block {
     pub fn wave_half(&self, second: bool) -> qoin_primitives::tape_b::WaveHalf {
         qoin_primitives::tape_b::WaveHalf::with_mode(self.wave_seed(), second, self.body_commit())
     }
+    /// Tape B record v3 for this block, chained to the previous record.
+    /// Covers both body halves and both FrostSync links. Not consensus.
+    pub fn tape_record(&self, prev: &Hash) -> Hash {
+        qoin_primitives::tape_b::record_v3(
+            &self.wave_seed(),
+            &self.h.prev_block_id,
+            &self.h.block_id(),
+            &self.part_digest(false),
+            &self.part_digest(true),
+            prev,
+        )
+    }
     /// The committed digest of one half of this block's waveform.
     pub fn part_digest(&self, second: bool) -> Hash {
         qoin_primitives::tape_b::WaveHalf::digest(self.wave_seed(), second, self.body_commit())

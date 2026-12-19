@@ -285,12 +285,31 @@ impl Block {
             qtst()
         }
     }
-    fn wave_domain(&self) -> &'static [u8] {
-        if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC) {
-            b"QOIN_PART_A_V4"
-        } else {
-            b"QTST_PART_A_V4"
+    /// Whether this block commits only the waveform body, leaving the 40 Hz
+    /// FrostSync out of consensus. The pinned QOIN-RC genesis keeps its
+    /// original full-waveform commitment; every later block uses the body.
+    pub fn body_commit(&self) -> bool {
+        match self.h.magic {
+            MAINNET_MAGIC => self.h.height >= 1,
+            OM_MAGIC | TESTNET_MAGIC => true,
+            _ => false,
         }
+    }
+    fn wave_domain(&self) -> &'static [u8] {
+        match (matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC), self.body_commit()) {
+            (true, false) => b"QOIN_PART_A_V4",
+            (true, true) => b"QOIN_PART_A_V5",
+            (false, false) => b"QTST_PART_A_V4",
+            (false, true) => b"QTST_PART_A_V5",
+        }
+    }
+    /// Start hashing one half of this block's waveform with the right mode.
+    pub fn wave_half(&self, second: bool) -> qoin_primitives::tape_b::WaveHalf {
+        qoin_primitives::tape_b::WaveHalf::with_mode(self.wave_seed(), second, self.body_commit())
+    }
+    /// The committed digest of one half of this block's waveform.
+    pub fn part_digest(&self, second: bool) -> Hash {
+        qoin_primitives::tape_b::WaveHalf::digest(self.wave_seed(), second, self.body_commit())
     }
     pub fn wave_seed(&self) -> Hash {
         if self.h.magic == DEV_MAGIC {
@@ -318,11 +337,10 @@ impl Block {
         if self.salt == EMPTY {
             return self.base_root(net);
         }
-        let seed = self.wave_seed();
         hash(&[
             self.wave_domain(),
-            &seed,
-            &qoin_primitives::tape_b::WaveHalf::full(seed, false),
+            &self.wave_seed(),
+            &self.part_digest(false),
             &self.salt,
         ])
     }
@@ -728,7 +746,7 @@ mod qtst_tests {
 
         // Even the exact canonical Part A digest and a valid seal cannot
         // authorize issuance without proof of work.
-        let digest = qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false);
+        let digest = b.part_digest(false);
         b.seal([7; 32], digest);
         let invalid_nonce = (0..128u64)
             .find(|nonce| {
@@ -1118,4 +1136,27 @@ fn om_starts_empty_and_rejects_rehearsal() {
     assert_eq!(b.payout, 1_337_013_370);
     assert_eq!(Block::parse(&b.bytes()).unwrap().bytes(), b.bytes());
     assert!(state.verify(&b, &mut Worker::default()).is_err());
+}
+
+#[test]
+fn frostsync_is_outside_the_commitment_after_rc_genesis() {
+    let raw = hex::decode(include_str!("../../../scripts/rc-genesis.hex").trim()).unwrap();
+    let genesis = Block::parse(&raw).unwrap();
+    assert!(!genesis.body_commit(), "pinned genesis keeps its original commitment");
+    let state = State::new(mainnet_id())
+        .verify(&genesis, &mut Worker::default())
+        .unwrap();
+    let mut b = state.template([1; 32], None, state.timestamp + 300).unwrap();
+    assert!(b.body_commit());
+    let mut full = b.clone();
+    full.seal([4; 32], qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false));
+    assert_eq!(state.transition(&full), Err("header or Merkle mismatch"));
+    b.seal([4; 32], b.part_digest(false));
+    assert!(state.transition(&b).is_ok());
+    for magic in [TESTNET_MAGIC, OM_MAGIC] {
+        let mut other = b.clone();
+        other.h.magic = magic;
+        other.h.height = 0;
+        assert!(other.body_commit());
+    }
 }

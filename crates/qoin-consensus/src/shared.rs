@@ -152,7 +152,7 @@ mod tests {
         assert!(start.check_shares(&bad, &mut worker).is_err());
         b.seal(
             [3; 32],
-            qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false),
+            b.part_digest(false),
         );
         while !worker.valid(&b.h, &start.net).unwrap() {
             b.h.nonce += 1;

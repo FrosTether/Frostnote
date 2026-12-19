@@ -1,7 +1,7 @@
 use qoin_consensus::{Block, EMPTY};
 use qoin_p2p::rpc;
 use qoin_pow::Worker;
-use qoin_primitives::{tape_b::WaveHalf, Hash};
+use qoin_primitives::Hash;
 use std::{
     thread,
     time::{Duration, Instant},
@@ -24,7 +24,7 @@ pub fn run(
     let mut solved = false;
     for second in [false, true] {
         let start = Instant::now();
-        let mut wave = WaveHalf::new(seed, second);
+        let mut wave = block.wave_half(second);
         let mut next_hash = start;
         for sec in 0..150 {
             update(Tick::Phase(seed, second, sec, solved))?;

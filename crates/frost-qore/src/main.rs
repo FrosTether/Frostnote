@@ -151,11 +151,12 @@ impl Chain {
         let wins = state.chainwork > self.state().chainwork
             || (state.chainwork == self.state().chainwork && id < self.tip);
         let line = format!(
-            "accepted height={} block={} cb={} payout={} tape_b={} tx={} issued={} best={}",
+            "accepted height={} block={} cb={} payout={} tone={} tape_b={} tx={} issued={} best={}",
             b.h.height,
             hex::encode(id),
             hex::encode(if state.net == qoin_consensus::om_id() { b.reward_id(b.miner) } else { b.coinbase(&state.net) }),
             display(b.payout),
+            qoin_primitives::tape_b::format_tone(&b.wave_seed()),
             hex::encode(tape),
             b.tx.as_ref()
                 .map_or("-".into(), |t| hex::encode(t.id(&state.net))),
@@ -316,7 +317,7 @@ impl Chain {
                     return Err("Part A incomplete".into());
                 }
                 let digest = parse_hash(digest)?;
-                if digest != qoin_primitives::tape_b::WaveHalf::full(r.block.wave_seed(), false) {
+                if digest != r.block.part_digest(false) {
                     return Err("Part A waveform mismatch".into());
                 }
                 let mut salt = EMPTY;
@@ -340,7 +341,7 @@ impl Chain {
                     return Err("Part B incomplete".into());
                 }
                 if parse_hash(digest)?
-                    != qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), true)
+                    != b.part_digest(true)
                 {
                     return Err("Part B waveform mismatch".into());
                 }
@@ -444,6 +445,7 @@ fn main() -> R<()> {
         parse_hash(&a[3])?
     };
     if hex::encode(net) == "697ed0accee7bee445b93e14899a0880b38792984b73baca61896a73eab2c284"
+        || hex::encode(net) == "179d43169a648a9bf4780f2eeccc3cec082b249e23c347e35bc74f387c335a07"
         || hex::encode(net) == "de78d243c1ca90761b54f63db1670cabdddcf0efbf08f37e2d954adec3879a27"
     {
         return Err("retired QTST network".into());
@@ -525,7 +527,7 @@ fn shorter_harder_chain_wins() -> R<()> {
         let mut b = c.state().template([7; 32], None, t + delta)?;
         b.seal(
             [7; 32],
-            qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false),
+            b.part_digest(false),
         );
         while !c.worker.valid(&b.h, &qtst())? {
             b.h.nonce += 1;
@@ -542,7 +544,7 @@ fn shorter_harder_chain_wins() -> R<()> {
             .template([8; 32], None, t + delta)?;
         b.seal(
             [7; 32],
-            qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false),
+            b.part_digest(false),
         );
         while !c.worker.valid(&b.h, &qtst())? {
             b.h.nonce += 1;
@@ -579,7 +581,7 @@ fn reward_spacing_and_restart() -> R<()> {
     let mut genesis = c.state().template([3; 32], None, time)?;
     genesis.seal(
         [7; 32],
-        qoin_primitives::tape_b::WaveHalf::full(genesis.wave_seed(), false),
+        genesis.part_digest(false),
     );
     while !c.worker.valid(&genesis.h, &qtst())? {
         genesis.h.nonce += 1;
@@ -590,7 +592,7 @@ fn reward_spacing_and_restart() -> R<()> {
     let mut next = c.state().template([3; 32], None, time + 300)?;
     next.seal(
         [8; 32],
-        qoin_primitives::tape_b::WaveHalf::full(next.wave_seed(), false),
+        next.part_digest(false),
     );
     for gap in [0, 1, 58, 215, 299] {
         assert!(c.state().template([3; 32], None, time + gap).is_err());
@@ -649,7 +651,7 @@ fn restore_without_receipts_or_clock() -> R<()> {
         let mut b = c.state().template([3; 32], None, time)?;
         b.seal(
             [salt; 32],
-            qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false),
+            b.part_digest(false),
         );
         while !c.worker.valid(&b.h, &qtst())? {
             b.h.nonce += 1;
@@ -712,7 +714,7 @@ fn no_shortcut_for_first_reward() -> R<()> {
         .unwrap_err()
         .to_string()
         .contains("waveform mismatch"));
-    let good = c.request(&seal(qoin_primitives::tape_b::WaveHalf::full(seed, false)))?;
+    let good = c.request(&seal(b.part_digest(false)))?;
     let mut modified = Block::parse(&hex::decode(&good)?)?;
     modified.payout += 1;
     assert!(c
@@ -753,7 +755,7 @@ fn pool_snapshot_and_replay() -> R<()> {
     let raw = chain.request(&format!("template {} -",hex::encode([1u8;32])))?;
     let mut b = Block::parse(&hex::decode(raw)?)?;
     assert_eq!(b.shares(), &[proof]);
-    b.seal([11;32],qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(),false));
+    b.seal([11;32],b.part_digest(false));
     while !chain.worker.valid(&b.h,&net)? { b.h.nonce+=1; }
     chain.ingest_at(b.clone(),false,b.h.timestamp)?;
     assert!(chain.pending.is_empty());

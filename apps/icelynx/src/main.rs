@@ -82,12 +82,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let n = a[2].parse::<u64>()?;
     let b = Block::parse(&hex::decode(rpc(port, &format!("get {n}"))?)?)?;
     println!(
-        "{} height={} block={} coinbase={} payout={} tape_b={} target={:x} work={} header={}",
+        "{} height={} block={} coinbase={} payout={} tone={} tape_b={} target={:x} work={} header={}",
         fields[0],
         n,
         hex::encode(b.h.block_id()),
         hex::encode(b.coinbase(&net)),
         display(b.payout),
+        qoin_primitives::tape_b::format_tone(&b.wave_seed()),
         rpc(port, &format!("tape {n}"))?,
         b.h.compact_target_u64,
         qoin_consensus::work(b.h.compact_target_u64).ok_or("target")?,

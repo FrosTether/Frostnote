@@ -1,4 +1,4 @@
-"""Frostnote FN1. Audit Finux QOIN QTST v4 audio offline or against the active local chain."""
+"""Frostnote FN1. Audit Finux QOIN QTST v5 audio offline or against the active local chain."""
 import argparse
 import hashlib
 import json
@@ -16,7 +16,7 @@ def H(*parts):
     return h.digest()
 
 
-NET = H(b"QOIN/QTST/v4/frostsync40/1337082420/1797465600/201fffff/300/172800/spend-window-3")
+NET = H(b"QOIN/QTST/v5/frostsync40-unbound/1337082420/1797465600/201fffff/300/172800/spend-window-3")
 LUT_PATH = Path(__file__).resolve().parents[1] / "crates/qoin-primitives/src/q_lut.rs"
 LUT = np.fromstring(LUT_PATH.read_text().split("= [")[1].split("]")[0].strip().rstrip(","),
                     sep=",", dtype=np.int64)
@@ -29,7 +29,7 @@ OFFSETS = (4000000000, 7830000000, 10100000000, 11110000000)
 
 def seed_for(b):
     if len(b) not in (176, 5551) or b[:8] != b"QTST\x02\x00\x01\x01" or not any(b[144:176]):
-        raise ValueError("Expected a sealed QTST v4 block envelope")
+        raise ValueError("Expected a sealed QTST v5 block envelope")
     root = H(b"QDEV_CB", NET, b[8:16], b[24:56], b[104:144])
     if b[176:]:
         root = H(b"QDEV_MERKLE", root, H(b"QDEV_TXID", NET, b[176:]))
@@ -78,12 +78,17 @@ def audit(seed, wav, block=None):
             data = wav.readframes(RATE)
             if data != pcm(seed, second):
                 raise ValueError(f"PCM mismatch at second {second}")
-            h.update(data)
+            if 4 <= second < 296:  # v5 commits the body, not the FrostSync
+                h.update(data)
         halves.append(h.digest())
         if block is not None and part == 0:
-            if H(b"QTST_PART_A_V4", seed, halves[0], block[144:176]) != block[56:88]:
+            if H(b"QTST_PART_A_V5", seed, halves[0], block[144:176]) != block[56:88]:
                 raise ValueError("Part A header commitment mismatch")
+    carrier = params(seed)[0][0]
+    alpha = OFFSETS[2 + (seed[24] & 1)]
     result = dict(seed=seed.hex(), frequencies_nHz=params(seed)[0],
+                  resolved_tone=f"{carrier // 10**9}+{alpha // 10**9}.{alpha % 10**9 // 10**7:02}Hz",
+                  frostsync_40hz="verified",
                   part_a=halves[0].hex(), part_b=halves[1].hex())
     if block is not None:
         bid = H(b"WAVENOTE_TAPE_A_HDR_V2", block[:104])
@@ -118,7 +123,7 @@ def rpc(port, command):
 def try_active_block(port, height, call=rpc):
     fields = call(port, "status").split()
     if len(fields) != 7 or fields[:2] != ["QTST", NET.hex()]:
-        raise ValueError("Expected the matching QTST v4 node on loopback")
+        raise ValueError("Expected the matching QTST v5 node on loopback")
     count = int(fields[2])
     if not 0 <= height < count <= 512:
         raise ValueError("Block height is not present on the active chain")
@@ -153,7 +158,7 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--block", type=Path)
     source.add_argument("--seed", type=bytes.fromhex)
-    source.add_argument("--node-port", type=int, help="QTST v4 loopback node")
+    source.add_argument("--node-port", type=int, help="QTST v5 loopback node")
     parser.add_argument("--height", type=int)
     parser.add_argument("--expected-block-id")
     parser.add_argument("wav")

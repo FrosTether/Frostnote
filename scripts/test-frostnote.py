@@ -47,8 +47,9 @@ class WaveTests(unittest.TestCase):
         seed = seed_for(b)
         self.render(seed)
         with wave.open(str(self.file), "rb") as stream:
-            a = H(stream.readframes(7200000))
-        b[56:88] = H(b"QTST_PART_A_V4", seed, a, b[144:176])
+            stream.readframes(4 * 48000)  # FrostSync is verified, not committed
+            a = H(stream.readframes(146 * 48000))
+        b[56:88] = H(b"QTST_PART_A_V5", seed, a, b[144:176])
         self.assertEqual(len(self.check(seed, b)["fn1"]), 64)
         b[56] ^= 1
         with self.assertRaisesRegex(ValueError, "commitment"):
@@ -74,8 +75,9 @@ class WaveTests(unittest.TestCase):
         seed = seed_for(b)
         self.render(seed)
         with wave.open(str(self.file), "rb") as stream:
-            digest = H(stream.readframes(7200000))
-        b[56:88] = H(b"QTST_PART_A_V4", seed, digest, b[144:176])
+            stream.readframes(4 * 48000)
+            digest = H(stream.readframes(146 * 48000))
+        b[56:88] = H(b"QTST_PART_A_V5", seed, digest, b[144:176])
         active_id = H(b"WAVENOTE_TAPE_A_HDR_V2", b[:104]).hex()
         changed = bytearray(b)
         changed[96] ^= 1

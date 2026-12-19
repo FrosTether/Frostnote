@@ -199,25 +199,42 @@ pub fn validate_record(bytes: &[u8], id: &Hash, prev: &Hash) -> Option<Hash> {
 }
 
 /// Incrementally hash exactly half of the canonical 48 kHz stereo waveform.
+///
+/// In body mode the FrostSync seconds (0-3 and 296-299) are still rendered
+/// for playback by callers but are not hashed, so the 40 Hz sync can be
+/// verified exactly without being part of any consensus commitment.
 pub struct WaveHalf {
     seed: Hash,
     offset: u32,
     count: u32,
+    body: bool,
     digest: Sha3_256,
+}
+pub fn is_sync_second(second: u32) -> bool {
+    second < SYNC_SECS || second >= DURATION_SECS - SYNC_SECS
 }
 impl WaveHalf {
     pub fn new(seed: Hash, second: bool) -> Self {
+        Self::with_mode(seed, second, false)
+    }
+    pub fn body(seed: Hash, second: bool) -> Self {
+        Self::with_mode(seed, second, true)
+    }
+    pub fn with_mode(seed: Hash, second: bool, body: bool) -> Self {
         Self {
             seed,
             offset: if second { 150 } else { 0 },
             count: 0,
+            body,
             digest: Sha3_256::new(),
         }
     }
     pub fn second(&mut self) {
         assert!(self.count < 150);
-        write_range(&mut self.digest, &self.seed, self.offset + self.count, 1)
-            .expect("digest writer");
+        let at = self.offset + self.count;
+        if !(self.body && is_sync_second(at)) {
+            write_range(&mut self.digest, &self.seed, at, 1).expect("digest writer");
+        }
         self.count += 1;
     }
     pub fn finish(self) -> Hash {
@@ -225,10 +242,56 @@ impl WaveHalf {
         self.digest.finalize().into()
     }
     pub fn full(seed: Hash, second: bool) -> Hash {
-        let mut wave = Self::new(seed, second);
+        Self::digest(seed, second, false)
+    }
+    pub fn digest(seed: Hash, second: bool, body: bool) -> Hash {
+        let mut wave = Self::with_mode(seed, second, body);
         for _ in 0..150 {
             wave.second()
         }
         wave.finish()
+    }
+}
+
+/// The tone a block resolves to at the end of its body: the carrier and
+/// the final beat offset, in nanohertz. Display only; never consensus.
+pub fn resolved_tone(seed: &Hash) -> (u64, u64) {
+    let (left, right) = TrackWave::new(seed).frequencies(DURATION_SECS - SYNC_SECS - 1);
+    (left, right - left)
+}
+pub fn format_tone(seed: &Hash) -> String {
+    let (carrier, offset) = resolved_tone(seed);
+    format!(
+        "{}+{}.{:02}Hz",
+        carrier / 1_000_000_000,
+        offset / 1_000_000_000,
+        offset % 1_000_000_000 / 10_000_000
+    )
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+    #[test]
+    fn body_digest_skips_only_frostsync() {
+        let seed = [9u8; 32];
+        for (second, range) in [(false, 4..150u32), (true, 150..296u32)] {
+            let mut h = Sha3_256::new();
+            for s in range {
+                write_range(&mut h, &seed, s, 1).unwrap();
+            }
+            let expect: Hash = h.finalize().into();
+            assert_eq!(WaveHalf::digest(seed, second, true), expect);
+            assert_ne!(WaveHalf::full(seed, second), expect);
+        }
+    }
+    #[test]
+    fn resolved_tone_is_carrier_plus_alpha() {
+        for seed in [[0u8; 32], [1u8; 32], [255u8; 32]] {
+            let (carrier, offset) = resolved_tone(&seed);
+            assert!(SOLFEGGIO_HZ.contains(&(carrier / 1_000_000_000)));
+            assert!(offset == EXP_OFFSETS_NHZ[2] || offset == EXP_OFFSETS_NHZ[3]);
+        }
+        assert_eq!(format_tone(&[0u8; 32]), "174+10.10Hz");
     }
 }

@@ -22,8 +22,22 @@ if [[ -e /dev/kvm && ! -w /dev/kvm ]]; then
     sudo chgrp "$(id -gn)" /dev/kvm
     sudo chmod g+rw /dev/kvm
 fi
+# The API 35 emulator can require >7 GiB even with a 3 GiB partition.
+# Reclaim only unused toolchains on the disposable GitHub-hosted Linux runner.
+if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
+    available_kib=$(df -Pk "$ANDROID_AVD_HOME" | awk 'NR==2 {print $4}')
+    if (( available_kib < 12 * 1024 * 1024 )); then
+        sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+    fi
+fi
+df -h "$ANDROID_AVD_HOME"
+available_kib=$(df -Pk "$ANDROID_AVD_HOME" | awk 'NR==2 {print $4}')
+if (( available_kib < 9 * 1024 * 1024 )); then
+    echo "Insufficient hosted runner disk for Android userdata and boot headroom" >&2
+    exit 1
+fi
 export ANDROID_SERIAL=emulator-5554
-emulator -avd qnaCheck -partition-size 3072 -port 5554 -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+emulator -avd qnaCheck -partition-size 3072 -port 5554 -no-window -no-metrics -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 export STORE="$RUNNER_TEMP/test.p12" STORE_PASS="$(openssl rand -hex 24)"

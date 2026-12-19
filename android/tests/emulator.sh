@@ -5,9 +5,19 @@ cd "$(dirname "$0")/.."
 test "${GITHUB_ACTIONS:-}" = true
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/build-tools/35.0.0:$PATH"
 export ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+# Keep modern and legacy SDK tools on the same job-local Android state.
+export ANDROID_SDK_HOME="$RUNNER_TEMP/qna-android"
+export ANDROID_USER_HOME="$ANDROID_SDK_HOME/.android"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 image="system-images;android-35;google_apis;x86_64"
 sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "emulator" "$image" >/dev/null
-echo no | avdmanager create avd --name qnaCheck -k "$image" --force
+echo no | avdmanager create avd --name qnaCheck -k "$image" --path "$ANDROID_AVD_HOME/qnaCheck.avd" --force
+test -f "$ANDROID_AVD_HOME/qnaCheck.ini"
+avds="$(emulator -list-avds)"
+printf '%s\n' "$avds"
+grep -Fxq qnaCheck <<< "$avds"
 if [[ -e /dev/kvm && ! -w /dev/kvm ]]; then
     sudo chgrp "$(id -gn)" /dev/kvm
     sudo chmod g+rw /dev/kvm

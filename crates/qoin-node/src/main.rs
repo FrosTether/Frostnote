@@ -224,6 +224,10 @@ impl Chain {
                 }
                 Ok(rows)
             }
+            ["qlc", n] if phased(s.net) => {
+                let b = &self.at(n.parse()?)?.block;
+                Ok(hex::encode(qoin_primitives::om::recipe(b.h.height, b.wave_seed())))
+            }
             ["get", n] => Ok(hex::encode(self.at(n.parse()?)?.block.bytes())),
             ["tape", n] => Ok(hex::encode(self.at(n.parse()?)?.tape)),
             ["wait"] => Ok("0".to_owned()),
@@ -304,6 +308,32 @@ impl Chain {
 }
 fn main() -> R<()> {
     let a: Vec<_> = env::args().collect();
+    if a.len() == 2 && a[1] == "--om-qlc" {
+        std::io::stdout().lock().write_all(&qoin_primitives::om::anchor_recipe())?;
+        return Ok(());
+    }
+    if a.len() == 3 && a[1] == "--verify-om" {
+        let mut raw = Vec::new();
+        File::open(&a[2])?.take(50).read_to_end(&mut raw)?;
+        if raw.as_slice() != qoin_primitives::om::anchor_recipe().as_slice() {
+            return Err("wrong OM.QLC".into());
+        }
+        let state = State::new(qoin_consensus::om_id());
+        println!("OM anchor {} issued={} outputs={}", hex::encode(state.parent), state.issued, state.coins.len());
+        return Ok(());
+    }
+    if a.len() == 3 && a[1] == "--verify-om-wav" {
+        if !qoin_primitives::om::verify(File::open(&a[2])?)? {
+            return Err("noncanonical OM.WAV".into());
+        }
+        let state = State::new(qoin_consensus::om_id());
+        println!("OM anchor {} issued={} outputs={}", hex::encode(state.parent), state.issued, state.coins.len());
+        return Ok(());
+    }
+    if a.len() == 2 && a[1] == "--render-om" {
+        qoin_primitives::om::render(std::io::stdout().lock())?;
+        return Ok(());
+    }
     if a.len() == 2 && a[1] == "--qtst-id" {
         println!("{}", hex::encode(qtst()));
         return Ok(());
@@ -322,6 +352,9 @@ fn main() -> R<()> {
         || hex::encode(net) == "de78d243c1ca90761b54f63db1670cabdddcf0efbf08f37e2d954adec3879a27"
     {
         return Err("retired QTST network".into());
+    }
+    if net == qoin_consensus::om_id() {
+        return Err("OM anchor cannot be opened through the QDEV network argument".into());
     }
     if net == EMPTY {
         return Err("zero network".into());

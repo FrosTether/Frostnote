@@ -23,7 +23,7 @@ if [[ -e /dev/kvm && ! -w /dev/kvm ]]; then
     sudo chmod g+rw /dev/kvm
 fi
 export ANDROID_SERIAL=emulator-5554
-emulator -avd qnaCheck -port 5554 -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+emulator -avd qnaCheck -partition-size 3072 -port 5554 -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 2048 -cores 2 > "$RUNNER_TEMP/emulator.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 export STORE="$RUNNER_TEMP/test.p12" STORE_PASS="$(openssl rand -hex 24)"

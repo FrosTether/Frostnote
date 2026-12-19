@@ -3,8 +3,12 @@ use qoin_crypto::{check, lock, public, sign, Secret, ML};
 pub use qoin_pow::Worker as Verifier;
 use qoin_pow::{decode, encode, Worker, BITS, FLOOR, START};
 pub use qoin_primitives::mainnet_id;
+pub use qoin_primitives::om::network as om_id;
+fn monetary_network(net: Hash) -> bool {
+    net == mainnet_id() || net == om_id()
+}
 pub fn phased(net: Hash) -> bool {
-    net == qtst() || net == mainnet_id()
+    net == qtst() || monetary_network(net)
 }
 pub use qoin_pow::{qtst, work};
 use qoin_primitives::asert::{next_asert_target, U256};
@@ -213,7 +217,7 @@ impl Block {
             &self.h.to_bytes()[..],
             &self.miner,
             &self.payout.to_le_bytes(),
-            if matches!(self.h.magic, TESTNET_MAGIC | MAINNET_MAGIC) {
+            if matches!(self.h.magic, TESTNET_MAGIC | MAINNET_MAGIC | OM_MAGIC) {
                 &self.salt[..]
             } else {
                 &[]
@@ -226,7 +230,9 @@ impl Block {
         let raw = take::<104>(&mut b)?;
         let h = TapeAHeader::parse(
             &raw,
-            if raw[..4] == MAINNET_MAGIC {
+            if raw[..4] == OM_MAGIC {
+                OM_MAGIC
+            } else if raw[..4] == MAINNET_MAGIC {
                 MAINNET_MAGIC
             } else if raw[..4] == TESTNET_MAGIC {
                 TESTNET_MAGIC
@@ -237,7 +243,7 @@ impl Block {
         .ok_or("bad header")?;
         let miner = take(&mut b)?;
         let payout = u64::from_le_bytes(take(&mut b)?);
-        let salt = if matches!(h.magic, TESTNET_MAGIC | MAINNET_MAGIC) {
+        let salt = if matches!(h.magic, TESTNET_MAGIC | MAINNET_MAGIC | OM_MAGIC) {
             take(&mut b)?
         } else {
             EMPTY
@@ -266,14 +272,14 @@ impl Block {
         ])
     }
     pub fn wave_network(&self) -> Hash {
-        if self.h.magic == MAINNET_MAGIC {
-            mainnet_id()
+        if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC) {
+            if self.h.magic == OM_MAGIC { om_id() } else { mainnet_id() }
         } else {
             qtst()
         }
     }
     fn wave_domain(&self) -> &'static [u8] {
-        if self.h.magic == MAINNET_MAGIC {
+        if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC) {
             b"QOIN_PART_A_V4"
         } else {
             b"QTST_PART_A_V4"
@@ -284,7 +290,7 @@ impl Block {
             return self.h.block_id();
         }
         hash(&[
-            if self.h.magic == MAINNET_MAGIC {
+            if matches!(self.h.magic, MAINNET_MAGIC | OM_MAGIC) {
                 b"QOIN_WAVE_V4"
             } else {
                 b"QTST_WAVE_V4"
@@ -356,7 +362,9 @@ impl State {
         }
     }
     fn magic(&self) -> [u8; 4] {
-        if self.net == mainnet_id() {
+        if self.net == om_id() {
+            OM_MAGIC
+        } else if self.net == mainnet_id() {
             MAINNET_MAGIC
         } else if self.net == qtst() {
             TESTNET_MAGIC
@@ -431,7 +439,7 @@ impl State {
             self.available(t)?;
         }
         self.check_spacing(timestamp)?;
-        if self.net == mainnet_id() && self.next == 0 && tx.is_some() {
+        if monetary_network(self.net) && self.next == 0 && tx.is_some() {
             return Err("genesis transaction");
         }
         let payout = self
@@ -478,7 +486,7 @@ impl State {
         Ok(())
     }
     fn subsidy(&self) -> u64 {
-        if self.net == mainnet_id() {
+        if monetary_network(self.net) {
             mainnet::block_subsidy_atoms(self.next)
         } else {
             block_subsidy_atoms(self.next)
@@ -489,7 +497,7 @@ impl State {
         self.check_spacing(h.timestamp)?;
         let fees = b.tx.as_ref().map_or(0, |t| t.fee);
         let subsidy = self.subsidy();
-        if (self.net != mainnet_id() && !validate_outputs(self.next, fees, &[b.payout]))
+        if (!monetary_network(self.net) && !validate_outputs(self.next, fees, &[b.payout]))
             || subsidy.checked_add(fees) != Some(b.payout)
         {
             return Err("coinbase mismatch");
@@ -540,7 +548,7 @@ impl State {
                 b.miner,
                 b.payout,
                 self.next
-                    .checked_add(if self.net == mainnet_id() {
+                    .checked_add(if monetary_network(self.net) {
                         mainnet::COINBASE_MATURITY
                     } else {
                         COINBASE_MATURITY
@@ -548,7 +556,7 @@ impl State {
                     .ok_or("height overflow")?,
             )?
         }
-        next.issued = if self.net == mainnet_id() {
+        next.issued = if monetary_network(self.net) {
             if self.next == 0 && b.tx.is_some() {
                 return Err("genesis transaction");
             }
@@ -582,7 +590,7 @@ impl State {
         Ok(next)
     }
     pub fn verify(&self, b: &Block, worker: &mut Worker) -> R<Self> {
-        if self.net == mainnet_id() && b.salt == EMPTY {
+        if monetary_network(self.net) && b.salt == EMPTY {
             return Err("unsealed QOIN challenge");
         }
         if self.net == qtst() && b.salt == EMPTY {
@@ -1070,4 +1078,21 @@ fn candidate_subsidy_and_maturity() {
     );
     state.next += 1;
     assert_eq!(state.template([1; 32], None, 300).unwrap().payout, 0);
+}
+
+#[test]
+fn om_starts_empty_and_rejects_rehearsal() {
+    let state = State::new(om_id());
+    assert_ne!(state.net, mainnet_id());
+    assert_eq!((state.next, state.issued, state.chainwork), (0, 0, 0));
+    assert!(state.coins.is_empty() && state.names.is_empty());
+    let raw = hex::decode(include_str!("../../../scripts/rc-genesis.hex").trim()).unwrap();
+    let rc = Block::parse(&raw).unwrap();
+    assert!(state.verify(&rc, &mut Worker::default()).is_err());
+    let b = state.template([1;32], None, 1798761600).unwrap();
+    assert_eq!(b.h.prev_block_id, om_id());
+    assert_eq!(b.wave_network(), om_id());
+    assert_eq!(b.payout, 1_337_013_370);
+    assert_eq!(Block::parse(&b.bytes()).unwrap().bytes(), b.bytes());
+    assert!(state.verify(&b, &mut Worker::default()).is_err());
 }

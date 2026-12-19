@@ -44,12 +44,13 @@ impl TapeAHeader {
 // height=0, timestamp=1_798_761_600, prev_block_id=[0u8;32],
 // tx_merkle_root=SHA3-256(b"QOIN-GENESIS-COINBASE-V2"), compact_target_u64=1, nonce=0
 
+pub const OM_MAGIC: [u8; 4] = *b"QOM1";
 pub const DEV_MAGIC: [u8; 4] = *b"QDEV";
 
 impl TapeAHeader {
     pub fn parse(b: &[u8], expected: [u8; 4]) -> Option<Self> {
         if b.len() != HEADER_SIZE
-            || ![MAINNET_MAGIC, TESTNET_MAGIC, DEV_MAGIC].contains(&expected)
+            || ![MAINNET_MAGIC, TESTNET_MAGIC, DEV_MAGIC, OM_MAGIC].contains(&expected)
             || b[..4] != expected
             || b[4..6] != PROTOCOL_VERSION.to_le_bytes()
         {

@@ -1,5 +1,15 @@
 # Frostnote Protocol
 
+## QOIN candidate setup
+
+Running Frost-Qore or IceLynx, relaying blocks and hosting Soundforms help propagate and independently verify QOIN. Operators receive no payout, balance, privileges or future reward claim. A miner can earn only the normal reward for an accepted block.
+
+The QOIN-RC profile is for verification only. Its disposable proof fixture has no monetary value. Production activation is disabled. Cloudzy is the intended first host. The supplied systemd unit runs under a dynamic non-root account and has no automatic install target. RPC is loopback only. Do not expose it or enable this candidate as a public service.
+
+Run `cargo build --release --locked -p qoin-node -p qoinlocker -p icelynx -p frostweaver` and `python3 scripts/test-mainnet-rc.py`. Copy `scripts/qoinlocker-ui.py` beside qoinlocker for desktop use with Python 3 and Tk. Only FMQRC001 candidate exports are supported. Use disposable keys. The Android preview stores only a public ID.
+
+## Development network
+
 **Finux QOIN is the first Frostnote reference implementation.** A candidate block determines a stereo sine wave. A digest of the first half of that waveform becomes part of the header miners solve. Anyone with the accepted block can reconstruct the full five-minute recording without downloading audio from the miner.
 
 This repository carries forward the WAVEnote QTST v4 development network. The v4 network and audio commitment domains are new; the header wire format is unchanged. Start with fresh test data. Test coins have no monetary value. Mainnet is disabled. Run only on a trusted local machine.

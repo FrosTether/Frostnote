@@ -1,4 +1,4 @@
-use qoin_consensus::{parse_hash, qtst, Block, Payment, State, EMPTY};
+use qoin_consensus::{mainnet_id, parse_hash, phased, qtst, Block, Payment, State, EMPTY};
 use qoin_p2p::{read, send, setup};
 use qoin_pow::Worker;
 use qoin_primitives::{monetary::display, tape_b::record, Hash};
@@ -91,7 +91,7 @@ impl Chain {
         if self.entries.contains_key(&id) {
             return Err("duplicate block".into());
         }
-        if b.h.timestamp > clock.saturating_add(if self.initial.net == qtst() { 0 } else { 120 }) {
+        if b.h.timestamp > clock.saturating_add(if phased(self.initial.net) { 0 } else { 120 }) {
             return Err("future timestamp".into());
         }
         let (parent, prev) = if b.h.prev_block_id == self.initial.net {
@@ -161,9 +161,23 @@ impl Chain {
         let s = self.state();
         let args: Vec<_> = line.split_ascii_whitespace().collect();
         match args.as_slice() {
+            ["check-signature", owner, tx] if s.net == mainnet_id() => {
+                let t = Payment::parse(&hex::decode(tx)?)?;
+                if t.anchor != Some(s.parent) {
+                    return Err("wrong tip".into());
+                }
+                t.verify_spend_signature(&s.net, parse_hash(owner)?)?;
+                Ok("signature valid only; no funds checked or transferred".into())
+            }
             ["status"] => Ok(format!(
                 "{} {} {} {} {} {} {}",
-                if s.net == qtst() { "QTST" } else { "QDEV" },
+                if s.net == mainnet_id() {
+                    "QOIN-RC"
+                } else if s.net == qtst() {
+                    "QTST"
+                } else {
+                    "QDEV"
+                },
                 hex::encode(s.net),
                 s.next,
                 hex::encode(self.tip),
@@ -219,7 +233,7 @@ impl Chain {
                 } else {
                     Some(Payment::parse(&hex::decode(payment)?)?)
                 };
-                let strict = s.net == qtst();
+                let strict = phased(s.net);
                 let ts = now()?
                     .checked_add(if strict { 300 } else { 0 })
                     .ok_or("clock")?;
@@ -233,7 +247,7 @@ impl Chain {
                 }
                 Ok(bytes)
             }
-            ["seal", seed, digest] if s.net == qtst() => {
+            ["seal", seed, digest] if phased(s.net) => {
                 let r = self.round.as_mut().ok_or("start Part A first")?;
                 if r.block.h.prev_block_id != self.tip
                     || r.block.wave_seed() != parse_hash(seed)?
@@ -254,7 +268,7 @@ impl Chain {
                 r.started = Instant::now();
                 Ok(hex::encode(r.block.bytes()))
             }
-            ["finish", bytes, digest] if s.net == qtst() => {
+            ["finish", bytes, digest] if phased(s.net) => {
                 let b = Block::parse(&hex::decode(bytes)?)?;
                 let r = self.round.as_ref().ok_or("missing Part A")?;
                 if r.block.salt == EMPTY || r.block.h.prev_block_id != self.tip {
@@ -295,9 +309,11 @@ fn main() -> R<()> {
         return Ok(());
     }
     if a.len() != 4 {
-        return Err("qoin-node DATA_ROOT PORT NETWORK_HEX|QTST".into());
+        return Err("qoin-node DATA_ROOT PORT NETWORK_HEX|QTST|QOIN-RC".into());
     }
-    let net = if a[3] == "QTST" {
+    let net = if matches!(a[3].as_str(), "QOIN-RC" | "QOIN-RC-EMPTY") {
+        mainnet_id()
+    } else if a[3] == "QTST" {
         qtst()
     } else {
         parse_hash(&a[3])?
@@ -312,7 +328,13 @@ fn main() -> R<()> {
     }
     let server = TcpListener::bind((Ipv4Addr::LOCALHOST, a[2].parse::<u16>()?))?;
     let dir = PathBuf::from(&a[1])
-        .join(if net == qtst() { "QTST" } else { "QDEV" })
+        .join(if net == mainnet_id() {
+            "QOIN-RC"
+        } else if net == qtst() {
+            "QTST"
+        } else {
+            "QDEV"
+        })
         .join(hex::encode(net));
     fs::create_dir_all(&dir)?;
     let receipts = env::var_os("QTST_RECEIPTS")
@@ -348,6 +370,10 @@ fn main() -> R<()> {
             return Err("block filename mismatch".into());
         }
         chain.ingest(b, false)?;
+    }
+    if net == mainnet_id() && a[3] != "QOIN-RC-EMPTY" && chain.entries.is_empty() {
+        let bytes = hex::decode(include_str!("../../../scripts/rc-genesis.hex").trim())?;
+        chain.ingest(Block::parse(&bytes)?, true)?;
     }
     println!(
         "ready {} {}",

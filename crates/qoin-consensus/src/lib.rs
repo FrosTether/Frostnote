@@ -1,8 +1,8 @@
 //! QDEV and private QTST. One optional spend per block. All amounts are atoms.
 use qoin_crypto::{check, lock, public, sign, Secret, ML};
+pub use qoin_pow::Worker as Verifier;
 use qoin_pow::{decode, encode, Worker, BITS, FLOOR, START};
 pub use qoin_primitives::mainnet_id;
-pub use qoin_pow::Worker as Verifier;
 pub fn phased(net: Hash) -> bool {
     net == qtst() || net == mainnet_id()
 }
@@ -55,7 +55,9 @@ impl Payment {
         Self::window(anchor, sk, EMPTY, name_code(name)?, 0, 0)
     }
     pub fn register_network(net: &Hash, anchor: Hash, sk: &Secret, name: &str) -> R<Self> {
-        if *net == EMPTY || anchor == EMPTY { return Err("empty network or anchor"); }
+        if *net == EMPTY || anchor == EMPTY {
+            return Err("empty network or anchor");
+        }
         Self::signed(net, sk, EMPTY, name_code(name)?, 0, 0, Some(anchor))
     }
     pub fn registration(&self) -> R<Option<(String, Hash)>> {
@@ -98,13 +100,29 @@ impl Payment {
         }
         Self::signed(&qtst(), sk, input, recipient, amount, fee, Some(anchor))
     }
-    pub fn spend_mainnet(anchor:Hash,sk:&Secret,input:Hash,to:Hash,amount:u64,fee:u64)->R<Self>{
-        if anchor==EMPTY || input==EMPTY || to==EMPTY || amount==0 {return Err("invalid spend")}
-        Self::signed(&mainnet_id(),sk,input,to,amount,fee,Some(anchor))
+    pub fn spend_mainnet(
+        anchor: Hash,
+        sk: &Secret,
+        input: Hash,
+        to: Hash,
+        amount: u64,
+        fee: u64,
+    ) -> R<Self> {
+        if anchor == EMPTY || input == EMPTY || to == EMPTY || amount == 0 {
+            return Err("invalid spend");
+        }
+        Self::signed(&mainnet_id(), sk, input, to, amount, fee, Some(anchor))
     }
-    pub fn verify_spend_signature(&self,net:&Hash,owner:Hash)->R<()>{
-        if self.input==EMPTY || self.anchor.is_none() || self.recipient==EMPTY || self.amount==0 || lock(ML,&self.key)?!=owner { return Err("invalid spend or owner"); }
-        check(ML,&self.key,&self.message(net),&self.sig)
+    pub fn verify_spend_signature(&self, net: &Hash, owner: Hash) -> R<()> {
+        if self.input == EMPTY
+            || self.anchor.is_none()
+            || self.recipient == EMPTY
+            || self.amount == 0
+            || lock(ML, &self.key)? != owner
+        {
+            return Err("invalid spend or owner");
+        }
+        check(ML, &self.key, &self.message(net), &self.sig)
     }
     fn signed(
         net: &Hash,
@@ -208,7 +226,9 @@ impl Block {
         let raw = take::<104>(&mut b)?;
         let h = TapeAHeader::parse(
             &raw,
-            if raw[..4] == MAINNET_MAGIC { MAINNET_MAGIC } else if raw[..4] == TESTNET_MAGIC {
+            if raw[..4] == MAINNET_MAGIC {
+                MAINNET_MAGIC
+            } else if raw[..4] == TESTNET_MAGIC {
                 TESTNET_MAGIC
             } else {
                 DEV_MAGIC
@@ -246,17 +266,29 @@ impl Block {
         ])
     }
     pub fn wave_network(&self) -> Hash {
-        if self.h.magic == MAINNET_MAGIC { mainnet_id() } else { qtst() }
+        if self.h.magic == MAINNET_MAGIC {
+            mainnet_id()
+        } else {
+            qtst()
+        }
     }
     fn wave_domain(&self) -> &'static [u8] {
-        if self.h.magic == MAINNET_MAGIC { b"QOIN_PART_A_V4" } else { b"QTST_PART_A_V4" }
+        if self.h.magic == MAINNET_MAGIC {
+            b"QOIN_PART_A_V4"
+        } else {
+            b"QTST_PART_A_V4"
+        }
     }
     pub fn wave_seed(&self) -> Hash {
         if self.h.magic == DEV_MAGIC {
             return self.h.block_id();
         }
         hash(&[
-            if self.h.magic == MAINNET_MAGIC { b"QOIN_WAVE_V4" } else { b"QTST_WAVE_V4" },
+            if self.h.magic == MAINNET_MAGIC {
+                b"QOIN_WAVE_V4"
+            } else {
+                b"QTST_WAVE_V4"
+            },
             &self.wave_network(),
             &self.h.prev_block_id,
             &self.h.height.to_le_bytes(),
@@ -324,7 +356,9 @@ impl State {
         }
     }
     fn magic(&self) -> [u8; 4] {
-        if self.net == mainnet_id() { MAINNET_MAGIC } else if self.net == qtst() {
+        if self.net == mainnet_id() {
+            MAINNET_MAGIC
+        } else if self.net == qtst() {
             TESTNET_MAGIC
         } else {
             DEV_MAGIC
@@ -373,7 +407,9 @@ impl State {
     fn available(&self, t: &Payment) -> R<Option<(String, Hash)>> {
         self.window_ok(t)?;
         let reg = t.registration()?;
-        if reg.is_some() { check(ML, &t.key, &t.message(&self.net), &t.sig)?; }
+        if reg.is_some() {
+            check(ML, &t.key, &t.message(&self.net), &t.sig)?;
+        }
         if let Some((name, id)) = &reg {
             if self.names.contains_key(name) {
                 return Err("name already registered");
@@ -395,8 +431,11 @@ impl State {
             self.available(t)?;
         }
         self.check_spacing(timestamp)?;
-        if self.net == mainnet_id() && self.next == 0 && tx.is_some() { return Err("genesis transaction"); }
-        let payout = self.subsidy()
+        if self.net == mainnet_id() && self.next == 0 && tx.is_some() {
+            return Err("genesis transaction");
+        }
+        let payout = self
+            .subsidy()
             .checked_add(tx.as_ref().map_or(0, |t| t.fee))
             .ok_or("fee overflow")?;
         let mut b = Block {
@@ -439,11 +478,22 @@ impl State {
         Ok(())
     }
     fn subsidy(&self) -> u64 {
-        if self.net == mainnet_id() { mainnet::block_subsidy_atoms(self.next) } else { block_subsidy_atoms(self.next) }
+        if self.net == mainnet_id() {
+            mainnet::block_subsidy_atoms(self.next)
+        } else {
+            block_subsidy_atoms(self.next)
+        }
     }
     fn transition(&self, b: &Block) -> R<Self> {
         let h = &b.h;
         self.check_spacing(h.timestamp)?;
+        let fees = b.tx.as_ref().map_or(0, |t| t.fee);
+        let subsidy = self.subsidy();
+        if (self.net != mainnet_id() && !validate_outputs(self.next, fees, &[b.payout]))
+            || subsidy.checked_add(fees) != Some(b.payout)
+        {
+            return Err("coinbase mismatch");
+        }
         if h.height != self.next
             || h.prev_block_id != self.parent
             || h.magic != self.magic()
@@ -454,13 +504,6 @@ impl State {
             || h.tx_merkle_root != b.root(&self.net)
         {
             return Err("header or Merkle mismatch");
-        }
-        let fees = b.tx.as_ref().map_or(0, |t| t.fee);
-        let subsidy = self.subsidy();
-        if (self.net != mainnet_id() && !validate_outputs(self.next, fees, &[b.payout]))
-            || subsidy.checked_add(fees) != Some(b.payout)
-        {
-            return Err("coinbase mismatch");
         }
         let mut next = self.clone();
         if let Some(t) = &b.tx {
@@ -497,16 +540,25 @@ impl State {
                 b.miner,
                 b.payout,
                 self.next
-                    .checked_add(if self.net == mainnet_id() { mainnet::COINBASE_MATURITY } else { COINBASE_MATURITY })
+                    .checked_add(if self.net == mainnet_id() {
+                        mainnet::COINBASE_MATURITY
+                    } else {
+                        COINBASE_MATURITY
+                    })
                     .ok_or("height overflow")?,
             )?
         }
         next.issued = if self.net == mainnet_id() {
-            if self.next == 0 && b.tx.is_some() { return Err("genesis transaction"); }
+            if self.next == 0 && b.tx.is_some() {
+                return Err("genesis transaction");
+            }
             mainnet::issued_after_coinbase(self.next, fees, b.payout, self.issued)
         } else {
-            self.issued.checked_add(subsidy).filter(|v| *v <= MAX_SUPPLY_ATOMS)
-        }.ok_or("supply")?;
+            self.issued
+                .checked_add(subsidy)
+                .filter(|v| *v <= MAX_SUPPLY_ATOMS)
+        }
+        .ok_or("supply")?;
         if next
             .coins
             .values()
@@ -530,11 +582,20 @@ impl State {
         Ok(next)
     }
     pub fn verify(&self, b: &Block, worker: &mut Worker) -> R<Self> {
-        if self.net == mainnet_id() && b.salt == EMPTY { return Err("unsealed QOIN challenge"); }
+        if self.net == mainnet_id() && b.salt == EMPTY {
+            return Err("unsealed QOIN challenge");
+        }
         if self.net == qtst() && b.salt == EMPTY {
             return Err("unsealed QTST challenge");
         }
         let next = self.transition(b)?;
+        // Pin the full disposable rehearsal block. Never auto-select the first peer's genesis.
+        if self.net == mainnet_id()
+            && self.next == 0
+            && hex::encode(b.bytes()) != include_str!("../../../scripts/rc-genesis.hex").trim()
+        {
+            return Err("wrong QOIN candidate genesis");
+        }
         if !worker.valid(&b.h, &self.net)? {
             return Err("invalid RandomX proof");
         }
@@ -695,7 +756,10 @@ fn registry_is_signed_and_follows_chain_state() {
     let block = |p| s.template([5; 32], Some(p), s.timestamp).unwrap();
     let mut changed = t.clone();
     changed.recipient = name_code("other.qoin.me").unwrap();
-    assert_eq!(s.template([5; 32], Some(changed), s.timestamp).unwrap_err(), "invalid signature");
+    assert_eq!(
+        s.template([5; 32], Some(changed), s.timestamp).unwrap_err(),
+        "invalid signature"
+    );
     let mut exploit = t.clone();
     exploit.fee = 1;
     assert!(s.template([5; 32], Some(exploit), s.timestamp).is_err());
@@ -713,7 +777,6 @@ fn registry_is_signed_and_follows_chain_state() {
         .is_err());
 }
 
-
 /// Optional device witness. Never an issuance authority or proof of humanity.
 pub mod resonance {
     use qoin_crypto::{check, public, sign, ML};
@@ -724,12 +787,8 @@ pub mod resonance {
         Hash,
     };
 
-    pub const OFFSETS_NHZ: [u64; 4] = [
-        4_000_000_000,
-        7_830_000_000,
-        10_100_000_000,
-        11_110_000_000,
-    ];
+    pub const OFFSETS_NHZ: [u64; 4] =
+        [4_000_000_000, 7_830_000_000, 10_100_000_000, 11_110_000_000];
     pub const WITNESS_SECONDS: u32 = 4;
     pub const TUNERS_HZ: [u64; 4] = [432, 528, 777, 888];
     pub const STAGES: usize = 3;
@@ -988,4 +1047,27 @@ fn registry_non_qtst_network_binding() {
     assert!(next.template([5; 32], Some(t), 2).is_err());
     let wrong = Payment::register_network(&[3; 32], s.parent, &sk, "bob.qoin.me").unwrap();
     assert!(s.template([5; 32], Some(wrong), 1).is_err());
+}
+
+#[test]
+fn candidate_subsidy_and_maturity() {
+    let mut state = State::new(mainnet_id());
+    let mut b = state.template([1; 32], None, 300).unwrap();
+    assert_eq!(b.payout, 1_337_013_370);
+    assert_eq!(b.h.magic, MAINNET_MAGIC);
+    assert_eq!(state.issued, 0);
+    let cb = b.coinbase(&state.net);
+    assert_eq!(state.transition(&b).unwrap().coins[&cb].unlock, 60);
+    for wrong in [0, 1_337_013_369, 1_337_013_371, 1_337_082_420] {
+        b.payout = wrong;
+        b.h.tx_merkle_root = b.root(&state.net);
+        assert_eq!(state.transition(&b), Err("coinbase mismatch"));
+    }
+    state.next = mainnet::TERMINAL_HEIGHT;
+    assert_eq!(
+        state.template([1; 32], None, 300).unwrap().payout,
+        mainnet::TERMINAL_DUST_ATOMS
+    );
+    state.next += 1;
+    assert_eq!(state.template([1; 32], None, 300).unwrap().payout, 0);
 }

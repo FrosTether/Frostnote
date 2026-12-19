@@ -1,9 +1,10 @@
-"""Frostnote FN1. Reproduce or audit Finux QOIN QTST v4 PCM without a node."""
+"""Frostnote FN1. Audit Finux QOIN QTST v4 audio offline or against the active local chain."""
 import argparse
 import hashlib
 import json
 from pathlib import Path
 import struct
+import socket
 import wave
 import numpy as np
 
@@ -90,19 +91,98 @@ def audit(seed, wav, block=None):
     return result
 
 
+def read_exact(sock, count):
+    data = bytearray()
+    while len(data) < count:
+        chunk = sock.recv(count - len(data))
+        if not chunk:
+            raise ValueError("Truncated node reply")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def rpc(port, command):
+    payload = command.encode("ascii")
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+        sock.sendall(b"QDEV" + struct.pack(">I", len(payload)) + payload)
+        frame = read_exact(sock, 8)
+        size = struct.unpack_from(">I", frame, 4)[0]
+        if frame[:4] != b"QDEV" or not 0 < size <= 65536:
+            raise ValueError("Invalid node reply framing")
+        reply = read_exact(sock, size).decode("ascii")
+    if reply.startswith("ERR "):
+        raise ValueError("Node rejected the read request: " + reply[4:])
+    return reply
+
+
+def try_active_block(port, height, call=rpc):
+    fields = call(port, "status").split()
+    if len(fields) != 7 or fields[:2] != ["QTST", NET.hex()]:
+        raise ValueError("Expected the matching QTST v4 node on loopback")
+    count = int(fields[2])
+    if not 0 <= height < count <= 512:
+        raise ValueError("Block height is not present on the active chain")
+    raw = call(port, f"get {height}")
+    if len(raw) not in (352, 11102):
+        raise ValueError("Wrong block length in node reply")
+    block = bytes.fromhex(raw)
+    seed_for(block)
+    if int.from_bytes(block[8:16], "little") != height:
+        raise ValueError("Node returned a different block height")
+    return block
+
+
+def audit_active(port, height, wav, expected=None, call=rpc):
+    block = try_active_block(port, height, call)
+    block_id = H(b"WAVENOTE_TAPE_A_HDR_V2", block[:104]).hex()
+    if expected is not None and expected.lower() != block_id:
+        raise ValueError("Requested block ID is not active at that height")
+    result = audit(seed_for(block), wav, block)
+    if try_active_block(port, height, call) != block:
+        raise ValueError("Active block changed during verification; run again")
+    result.update(
+        chain_membership="reported_active_before_and_after_by_local_node",
+        network_id=NET.hex(),
+        height=height,
+    )
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--block", type=Path)
     source.add_argument("--seed", type=bytes.fromhex)
+    source.add_argument("--node-port", type=int, help="QTST v4 loopback node")
+    parser.add_argument("--height", type=int)
+    parser.add_argument("--expected-block-id")
     parser.add_argument("wav")
     args = parser.parse_args()
-    b = args.block.read_bytes() if args.block else None
-    seed = seed_for(b) if b is not None else args.seed
-    if len(seed) != 32:
-        parser.error("Expected 32 bytes of seed")
-    with wave.open(args.wav, "rb") as wav:
-        print(json.dumps(audit(seed, wav, b), indent=2))
+    if args.node_port is not None:
+        if not 1 <= args.node_port <= 65535 or args.height is None or args.height < 0:
+            parser.error("--node-port requires a valid port and --height")
+        if args.expected_block_id is not None:
+            try:
+                if len(args.expected_block_id) != 64 or len(bytes.fromhex(args.expected_block_id)) != 32:
+                    raise ValueError
+            except ValueError:
+                parser.error("--expected-block-id must be 64 hexadecimal characters")
+    elif args.height is not None or args.expected_block_id is not None:
+        parser.error("--height and --expected-block-id require --node-port")
+    try:
+        with wave.open(args.wav, "rb") as wav:
+            if args.node_port is not None:
+                result = audit_active(args.node_port, args.height, wav, args.expected_block_id)
+            else:
+                block = args.block.read_bytes() if args.block else None
+                seed = seed_for(block) if block is not None else args.seed
+                if len(seed) != 32:
+                    raise ValueError("Expected 32 bytes of seed")
+                result = audit(seed, wav, block)
+                result["chain_membership"] = "not_checked_offline"
+        print(json.dumps(result, indent=2))
+    except (OSError, ValueError, EOFError, wave.Error) as err:
+        parser.exit(1, f"Soundform verification failed: {err}\n")
 
 
 if __name__ == "__main__":

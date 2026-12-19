@@ -100,6 +100,33 @@ public final class MainActivity extends Activity {
         TextView status=txt("MAINNET  1337   ·   PRE-LAUNCH   ·   OFFLINE",12,GOLD,12);
         status.setLetterSpacing(.05f);status.setTypeface(Typeface.DEFAULT_BOLD);
     }
+    void nodeSettings(){
+        start();
+        title("FrostQore");
+        SharedPreferences prefs=getSharedPreferences("node",MODE_PRIVATE);
+        String selected=prefs.getString("preferred","Offline");
+        txt("Preference: "+selected,19,CYAN,12);
+        note("This wallet stays offline. Saving a preference does not start a node or enable future connections automatically.");
+        java.io.File data=getFilesDir();
+        String free=android.text.format.Formatter.formatFileSize(this,data.getUsableSpace());
+        String total=android.text.format.Formatter.formatFileSize(this,data.getTotalSpace());
+        tag("DEVICE STORAGE");
+        txt(free+" available of "+total,18,FG,8);
+        String[] modes={"Offline","Light","Pruned","Full"};
+        String[] details={"Use local wallet and backup tools only.",
+            "Ask a remote node for chain data. The operator may see your requests.",
+            "Validate locally and discard older block data to save space.",
+            "Validate locally and keep the full chain. Highest storage use."};
+        for(int i=0;i<modes.length;i++){
+            final String mode=modes[i];
+            action(mode,mode.equals(selected),()->{
+                prefs.edit().putString("preferred",mode).apply();
+                nodeSettings();
+            });
+            note(details[i]);
+        }
+        action("Back to wallet",false,()->home(""));
+    }
     void home(String msg){
         start();
         boolean exists=vault.vault.exists();
@@ -117,6 +144,7 @@ public final class MainActivity extends Activity {
             action("Create wallet + QNA",true,()->form(1,null));
             action("Restore from Drive or device",false,()->picker(IMPORT));
         }
+        action("FrostQore settings",false,this::nodeSettings);
         tag("FROSTNOTE   /   741 Hz");
         action("Play 4-second tone",false,this::tone);
         note("Optional sound. Start at low volume. Audio has no effect on your keys.");

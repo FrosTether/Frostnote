@@ -312,7 +312,7 @@ impl Desk {
             delay: 250,
             limit: 80,
             count: 1,
-            notice: "Open QoinLocker to create or unlock a wallet.".into(),
+            notice: "Open My.Qoin to create or unlock a wallet.".into(),
             online: false,
             last: now - Duration::from_secs(2),
             start: now,
@@ -760,7 +760,7 @@ impl Desk {
  });
  ui.separator();
  ui.horizontal(|ui|{
- for(i,name) in ["FrostWeaver","QoinLocker","IceLynx"].iter().enumerate(){ui.selectable_value(&mut self.tab,i,RichText::new(*name).size(19.));}
+ for(i,name) in ["FrostWeaver","My.Qoin","IceLynx"].iter().enumerate(){ui.selectable_value(&mut self.tab,i,RichText::new(*name).size(19.));}
  });
  ui.add_space(6.);
  egui::ScrollArea::vertical().show(ui,|ui|{
@@ -785,7 +785,7 @@ impl Desk {
  ui.horizontal_wrapped(|ui|{
  ui.checkbox(&mut self.light_pulse,"Soft light pulse")
      .on_hover_text("Slow six-second glow during a live round. Cyan for writing, orange for solving and gold for a pending proof.");
- ui.label("Payout lock");ui.monospace(if self.owner.is_empty(){"Open QoinLocker first"}else{&self.owner});
+ ui.label("Payout lock");ui.monospace(if self.owner.is_empty(){"Open My.Qoin first"}else{&self.owner});
  });
  ui.label(&self.balance);
  ui.horizontal_wrapped(|ui|{
@@ -804,7 +804,7 @@ impl Desk {
  1=>{
  ui.label("Running Frost-Qore or IceLynx, relaying blocks or hosting Soundforms earns nothing. No balance, privileges or future rewards. Only accepted mining earns the normal reward.");
  if ui.button("Import FrostMint backup").clicked(){
- self.notice=std::env::current_exe().and_then(|exe|std::process::Command::new("python3").arg(exe.with_file_name("qoinlocker-ui.py")).arg("--import").spawn()).map(|_|"Review your backup in QoinLocker RC".to_string()).unwrap_or_else(|e|e.to_string());
+ self.notice=std::env::current_exe().and_then(|exe|std::process::Command::new("python3").arg(exe.with_file_name("qoinlocker-ui.py")).arg("--import").spawn()).map(|_|"Review your backup in My.Qoin RC".to_string()).unwrap_or_else(|e|e.to_string());
  }
  ui.label("Local encrypted wallet files. Use a fresh filename to create or restore.");
  ui.horizontal(|ui|{ui.label("Wallet");ui.text_edit_singleline(&mut self.file);ui.label("Backup");ui.text_edit_singleline(&mut self.backup);});
@@ -816,7 +816,7 @@ impl Desk {
  });
  ui.separator();
  if self.net==qoin_consensus::qtst(){
- ui.colored_label(CYAN,"Qoin.me   /   Private QTST registry");
+ ui.colored_label(CYAN,"My.Qoin   /   Private QTST registry");
  ui.horizontal_wrapped(|ui|{
  ui.label("Handle");ui.add(egui::TextEdit::singleline(&mut self.handle).hint_text("name.qoin.me").char_limit(40));
  if self.online && !self.registered.is_empty() && self.registered!="-" && ui.button(format!("Use {}",self.registered)).clicked(){self.handle=self.registered.clone();}
@@ -882,7 +882,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Finux QOIN · WAVEnote V2",
+        "My.Qoin · WAVEnote V2",
         options,
         Box::new(move |cc| {
             let mut visuals = egui::Visuals::dark();
@@ -890,7 +890,9 @@ fn main() -> eframe::Result<()> {
             visuals.widgets.inactive.bg_fill = PANEL;
             cc.egui_ctx.set_visuals(visuals);
             cc.egui_ctx.set_zoom_factor(1.12);
-            Ok(Box::new(Desk::init(port, peer)))
+            let mut desk = Desk::init(port, peer);
+            desk.tab = 1;
+            Ok(Box::new(desk))
         }),
     )
 }

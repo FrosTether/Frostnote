@@ -42,6 +42,7 @@ def choose():
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         dst = folder / (owner + ".qme")
         run(pw, "rc-import", src, owner, dst)
+        receive.set(owner)
         messagebox.showinfo("Imported", str(dst))
     except (ValueError, OSError) as error:
         messagebox.showerror("Import declined", str(error))
@@ -62,9 +63,9 @@ def create():
 
 if __name__ == "__main__":
     app = tk.Tk()
-    app.title("QoinLocker • Release candidate")
+    app.title("My.Qoin • Release candidate")
     app.configure(bg="#080b10", padx=32, pady=30)
-    tk.Label(app, text="QoinLocker", font=("Sans", 24, "bold"), bg="#080b10", fg="#00e5ff").pack(anchor="w")
+    tk.Label(app, text="My.Qoin", font=("Sans", 24, "bold"), bg="#080b10", fg="#00e5ff").pack(anchor="w")
     tk.Label(app, text="QOIN mainnet candidate   /   Offline   /   Test keys only", bg="#080b10", fg="white").pack(anchor="w", pady=12)
     for label, action in [("Import FrostMint backup", choose), ("Create encrypted RC backup", create)]:
         tk.Button(app, text=label, command=action, pady=8).pack(fill="x", pady=5)

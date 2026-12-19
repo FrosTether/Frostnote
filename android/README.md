@@ -19,3 +19,7 @@ The Java and JNI host tests run against the actual Rust library. The emulator bu
 ## Build
 
 See the wallet-core job in .github/workflows/qoin-ci.yml for the pinned Rust version, exact cargo commands and Android linker options. Extract the corresponding frost-qore-wallet artifact into CORE_DIR with linux and arm64-v8a subdirectories. Set JAVA_HOME, ANDROID_JAR (API 35), NDK (LLVM bin directory), STORE (your private keystore path) and STORE_PASS from a private environment. Put build-tools 35 and JDK tools on PATH. Run bash android/tests/host.sh and bash android/build.sh from the repository root. Keep signing material outside Git. Use the same signing certificate for updates. The original disposable v1 preview certificate cannot be used in this build. Preserve and verify your original backup before changing installations.
+
+## FrostQore settings
+
+Offline is the default. Light, Pruned and Full are stored preferences only. No node starts, no blocks are downloaded and no network permission is requested. The storage figures refer to the app data volume. My.Qoin is the desktop wallet.

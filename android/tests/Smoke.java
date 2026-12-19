@@ -43,6 +43,15 @@ public final class Smoke extends Instrumentation {
             Flow.test(getTargetContext().getCacheDir());
             Activity a=startActivitySync(new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             waitForIdleSync();
+            tap(a,"FrostQore settings");
+            waitFor(a,"Preference: Offline");
+            for(String mode:new String[]{"Light","Pruned","Full","Offline"}){
+                tap(a,mode);
+                tap(a,"Back to wallet");
+                tap(a,"FrostQore settings");
+                waitFor(a,"Preference: "+mode);
+            }
+            tap(a,"Back to wallet");
             tap(a,"Create wallet + QNA");
             String secret=UUID.randomUUID().toString();
             runOnMainSync(()->{

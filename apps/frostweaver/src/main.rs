@@ -14,6 +14,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("frostweaver PORT LOCK COUNT [PAYMENT_FILE]".into());
     }
     let port = args[1].parse()?;
+    if args[3] == "--share" && args.len() == 4 {
+        let owner = parse_hash(&args[2])?;
+        let job = rpc(port, "share-job")?;
+        let fields: Vec<_> = job.split_whitespace().collect();
+        let [parent, height, bits] = fields.as_slice() else { return Err("invalid share job".into()); };
+        let mut nonce = [0u8;8];
+        std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut nonce)?;
+        let mut share = qoin_consensus::Share { owner, nonce: u64::from_le_bytes(nonce) };
+        let mut worker = Worker::default();
+        let (tip, index, target) = (parse_hash(parent)?, height.parse()?, bits.parse()?);
+        let mut poll = Instant::now();
+        while !share.valid(tip, index, target, &mut worker)? {
+            share.nonce = share.nonce.checked_add(1).ok_or("nonce exhausted")?;
+            if poll.elapsed() >= Duration::from_secs(2) {
+                if rpc(port, "share-job")? != job {return Err("stale share job".into());}
+                poll = Instant::now();
+            }
+        }
+        println!("{}", rpc(port, &format!("share {parent} {} {}",args[2],share.nonce))?);
+        return Ok(());
+    }
     let count = args[3].parse::<u64>()?;
     if !(1..=512).contains(&count) {
         return Err("count 1..512".into());
@@ -50,6 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         hex::encode(seed),
                         solved
                     ),
+                    phase::Tick::Reveal(n) => println!("FrostSync candidate {n:016X}"),
                     phase::Tick::Hash => hashes += 1,
                     _ => {}
                 }

@@ -8,6 +8,7 @@ use std::{
 };
 
 pub enum Tick {
+    Reveal(u64),
     Phase(Hash, bool, u32, bool),
     Hash,
     Check,
@@ -27,6 +28,9 @@ pub fn run(
         let mut next_hash = start;
         for sec in 0..150 {
             update(Tick::Phase(seed, second, sec, solved))?;
+            if second && sec >= 146 && solved {
+                update(Tick::Reveal(block.reveal()))?;
+            }
             wave.second();
             let deadline = start + Duration::from_secs(u64::from(sec) + 1);
             while Instant::now() < deadline {
@@ -34,6 +38,9 @@ pub fn run(
                 if second && !solved && Instant::now() >= next_hash {
                     solved = worker.valid(&block.h, &block.wave_network())?;
                     update(Tick::Hash)?;
+                    if solved && sec >= 146 {
+                        update(Tick::Reveal(block.reveal()))?;
+                    }
                     if !solved {
                         block.h.nonce = block.h.nonce.checked_add(1).ok_or("nonce exhausted")?;
                     }

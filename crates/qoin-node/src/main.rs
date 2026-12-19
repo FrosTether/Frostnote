@@ -23,6 +23,7 @@ struct Round {
     block: Block,
 }
 struct Chain {
+    pending: std::collections::BTreeSet<qoin_consensus::Share>,
     round: Option<Round>,
     dir: PathBuf,
     receipts: PathBuf,
@@ -126,7 +127,7 @@ impl Chain {
             "accepted height={} block={} cb={} payout={} tape_b={} tx={} issued={} best={}",
             b.h.height,
             hex::encode(id),
-            hex::encode(b.coinbase(&state.net)),
+            hex::encode(if state.net == qoin_consensus::om_id() { b.reward_id(b.miner) } else { b.coinbase(&state.net) }),
             display(b.payout),
             hex::encode(tape),
             b.tx.as_ref()
@@ -135,6 +136,7 @@ impl Chain {
             wins
         );
         if wins {
+            self.pending.clear();
             self.tip = id
         }
         self.entries.insert(
@@ -161,6 +163,25 @@ impl Chain {
         let s = self.state();
         let args: Vec<_> = line.split_ascii_whitespace().collect();
         match args.as_slice() {
+            ["share-job"] if s.net == qoin_consensus::om_id() => {
+                Ok(format!("{} {} {}", hex::encode(s.parent), s.next, s.bits()?))
+            }
+            ["share", parent, owner, nonce] if s.net == qoin_consensus::om_id() => {
+                let share = qoin_consensus::Share {owner: parse_hash(owner)?, nonce: nonce.parse()?};
+                let job = (s.parent, s.next, s.bits()?);
+                if parse_hash(parent)? != job.0 || self.pending.contains(&share)
+                    || self.pending.len() >= qoin_consensus::rewards::MAX_SHARES {
+                    return Err("stale, duplicate or full share set".into());
+                }
+                if !share.valid(job.0, job.1, job.2, &mut self.worker)? {
+                    return Err("invalid share".into());
+                }
+                self.pending.insert(share);
+                Ok("queued for next template on this parent".into())
+            }
+            ["reveal", height] if phased(s.net) => {
+                Ok(format!("{:016X}",self.at(height.parse()?)?.block.reveal()))
+            }
             ["check-signature", owner, tx] if s.net == mainnet_id() => {
                 let t = Payment::parse(&hex::decode(tx)?)?;
                 if t.anchor != Some(s.parent) {
@@ -171,7 +192,9 @@ impl Chain {
             }
             ["status"] => Ok(format!(
                 "{} {} {} {} {} {} {}",
-                if s.net == mainnet_id() {
+                if s.net == qoin_consensus::om_id() {
+                    "OM-SHARED"
+                } else if s.net == mainnet_id() {
                     "QOIN-RC"
                 } else if s.net == qtst() {
                     "QTST"
@@ -241,7 +264,10 @@ impl Chain {
                 let ts = now()?
                     .checked_add(if strict { 300 } else { 0 })
                     .ok_or("clock")?;
-                let b = s.template(parse_hash(miner)?, tx, ts)?;
+                let mut b = s.template(parse_hash(miner)?, tx, ts)?;
+                if s.net == qoin_consensus::om_id() {
+                    b.include_shares(self.pending.iter().copied().collect())?;
+                }
                 let bytes = hex::encode(b.bytes());
                 if strict {
                     self.round = Some(Round {
@@ -308,6 +334,25 @@ impl Chain {
 }
 fn main() -> R<()> {
     let a: Vec<_> = env::args().collect();
+    if a.len() >= 3 && a[1] == "--audit-shared" {
+        let mut state = State::new(qoin_consensus::om_id());
+        let mut verifier = Worker::default();
+        for path in &a[2..] {
+            let mut raw = Vec::new();
+            File::open(path)?.take(8193).read_to_end(&mut raw)?;
+            if raw.len() > 8192 { return Err("oversize OM block".into()); }
+            let block = Block::parse(&raw)?;
+            if block.h.timestamp > now()? {return Err("future timestamp".into());}
+            state = state.verify(&block, &mut verifier)?;
+            println!("height={} reveal={:016X} issued={}", block.h.height, block.reveal(), state.issued);
+            for (id,coin) in &state.coins {
+                if block.reward_id(coin.owner) == *id {
+                    println!("{} {} atoms={} unlock={}",hex::encode(id),hex::encode(coin.owner),coin.value,coin.unlock);
+                }
+            }
+        }
+        return Ok(());
+    }
     if a.len() == 2 && a[1] == "--om-qlc" {
         std::io::stdout().lock().write_all(&qoin_primitives::om::anchor_recipe())?;
         return Ok(());
@@ -377,6 +422,7 @@ fn main() -> R<()> {
         fs::create_dir_all(&receipts)?;
     }
     let mut chain = Chain {
+        pending: Default::default(),
         round: None,
         receipts,
         dir,
@@ -432,6 +478,7 @@ fn main() -> R<()> {
 #[test]
 fn shorter_harder_chain_wins() -> R<()> {
     let mut c = Chain {
+        pending: Default::default(),
         round: None,
         dir: PathBuf::new(),
         receipts: PathBuf::new(),
@@ -485,6 +532,7 @@ fn reward_spacing_and_restart() -> R<()> {
     ));
     fs::create_dir(&d)?;
     let fresh = || Chain {
+        pending: Default::default(),
         round: None,
         dir: d.clone(),
         receipts: d.clone(),
@@ -547,6 +595,7 @@ fn reward_spacing_and_restart() -> R<()> {
 #[test]
 fn no_shortcut_for_first_reward() -> R<()> {
     let mut c = Chain {
+        pending: Default::default(),
         round: None,
         dir: PathBuf::new(),
         receipts: PathBuf::new(),
@@ -595,5 +644,31 @@ fn no_shortcut_for_first_reward() -> R<()> {
     c.round = None;
     assert!(c.request(&finish(&good)).is_err());
     assert_eq!(c.state().issued, 0);
+    Ok(())
+}
+
+#[test]
+fn pool_snapshot_and_replay() -> R<()> {
+    let net = qoin_consensus::om_id();
+    let mut chain = Chain {
+        pending: Default::default(), round: None, dir: PathBuf::new(),
+        receipts: PathBuf::new(), initial: State::new(net), tip: net,
+        entries: BTreeMap::new(), worker: Worker::default(),
+    };
+    let mut proof = qoin_consensus::Share{owner:[2;32], nonce:0};
+    while !proof.valid(net,0,chain.initial.bits()?,&mut chain.worker)? { proof.nonce+=1; }
+    let submit = format!("share {} {} {}",hex::encode(net),hex::encode(proof.owner),proof.nonce);
+    chain.request(&submit)?;
+    assert!(chain.request(&submit).is_err());
+    let raw = chain.request(&format!("template {} -",hex::encode([1u8;32])))?;
+    let mut b = Block::parse(&hex::decode(raw)?)?;
+    assert_eq!(b.shares(), &[proof]);
+    b.seal([11;32],qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(),false));
+    while !chain.worker.valid(&b.h,&net)? { b.h.nonce+=1; }
+    chain.ingest_at(b.clone(),false,b.h.timestamp)?;
+    assert!(chain.pending.is_empty());
+    assert!(chain.request(&submit).is_err());
+    assert_eq!(chain.request("reveal 0")?,format!("{:016X}",b.reveal()));
+    assert_eq!(chain.state().coins.len(),2);
     Ok(())
 }

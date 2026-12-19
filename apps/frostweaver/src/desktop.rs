@@ -58,6 +58,7 @@ struct Job {
     limit: i32,
 }
 enum Event {
+    Reveal(u64),
     Template(Hash),
     Phase(Hash, bool, u32, bool),
     Hash,
@@ -97,6 +98,7 @@ impl Job {
                                 .send(Event::Phase(seed, second, sec, solved))
                                 .map_err(err)?;
                         }
+                        phase::Tick::Reveal(n) => events.send(Event::Reveal(n)).map_err(err)?,
                         phase::Tick::Hash => events.send(Event::Hash).map_err(err)?,
                         phase::Tick::Check => {}
                     }
@@ -712,6 +714,7 @@ impl Desk {
                         }
                         .into();
                     }
+                    Event::Reveal(n) => self.notice = format!("FrostSync • candidate {n:016X} • awaiting validation"),
                     Event::Hash => self.hashes += 1,
                     Event::Accepted(line) => {
                         self.accepted += 1;

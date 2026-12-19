@@ -1,4 +1,7 @@
 //! QDEV and private QTST. One optional spend per block. All amounts are atoms.
+pub mod rewards;
+mod shared;
+pub use shared::Share;
 use qoin_crypto::{check, lock, public, sign, Secret, ML};
 pub use qoin_pow::Worker as Verifier;
 use qoin_pow::{decode, encode, Worker, BITS, FLOOR, START};
@@ -209,6 +212,7 @@ pub struct Block {
     pub h: TapeAHeader,
     pub miner: Hash,
     pub payout: u64,
+    shares: Vec<Share>,
     pub tx: Option<Payment>,
 }
 impl Block {
@@ -222,6 +226,7 @@ impl Block {
             } else {
                 &[]
             },
+            &self.share_bytes(),
             &self.tx.as_ref().map_or(vec![], Payment::bytes),
         ]
         .concat()
@@ -248,6 +253,7 @@ impl Block {
         } else {
             EMPTY
         };
+        let shares = if h.magic == OM_MAGIC { shared::parse(&mut b)? } else { vec![] };
         let tx = if b.is_empty() {
             None
         } else {
@@ -255,6 +261,7 @@ impl Block {
         };
         Ok(Self {
             h,
+            shares,
             salt,
             miner,
             payout,
@@ -320,7 +327,10 @@ impl Block {
         ])
     }
     fn base_root(&self, net: &Hash) -> Hash {
-        let cb = self.coinbase(net);
+        let mut cb = self.coinbase(net);
+        if self.h.magic == OM_MAGIC {
+            cb = hash(&[b"QOIN/SHARED/1", &cb, &self.share_bytes()]);
+        }
         match &self.tx {
             Some(t) => hash(&[b"QDEV_MERKLE", &cb, &t.id(net)]),
             None => cb,
@@ -345,6 +355,7 @@ pub struct State {
     pub names: BTreeMap<String, Hash>,
     recent: [Hash; 3],
     first_time: u64,
+    window: rewards::Window,
 }
 impl State {
     pub fn new(net: Hash) -> Self {
@@ -359,6 +370,7 @@ impl State {
             names: BTreeMap::new(),
             recent: [net, EMPTY, EMPTY],
             first_time: 0,
+            window: rewards::Window::default(),
         }
     }
     fn magic(&self) -> [u8; 4] {
@@ -447,6 +459,7 @@ impl State {
             .checked_add(tx.as_ref().map_or(0, |t| t.fee))
             .ok_or("fee overflow")?;
         let mut b = Block {
+            shares: Vec::new(),
             salt: EMPTY,
             miner,
             tx,
@@ -542,7 +555,16 @@ impl State {
                 }
             }
         }
-        if b.payout > 0 {
+        if self.net == om_id() {
+            let owners: Vec<_> = b.shares().iter().map(|s| s.owner).collect();
+            let outputs = next.window.advance(
+                b.miner, work(h.compact_target_u64).ok_or("target")?, &owners, b.payout,
+            )?;
+            let unlock = self.next.checked_add(mainnet::COINBASE_MATURITY).ok_or("height overflow")?;
+            for (owner, value) in outputs {
+                next.credit(b.reward_id(owner), owner, value, unlock)?;
+            }
+        } else if b.payout > 0 {
             next.credit(
                 b.coinbase(&self.net),
                 b.miner,
@@ -607,6 +629,7 @@ impl State {
         if !worker.valid(&b.h, &self.net)? {
             return Err("invalid RandomX proof");
         }
+        self.check_shares(b, worker)?;
         Ok(next)
     }
 }

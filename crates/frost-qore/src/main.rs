@@ -46,7 +46,20 @@ impl Chain {
         if self.initial.net != qtst() || *parent == self.initial.net {
             return Ok(0);
         }
-        let time = fs::read_to_string(self.receipt(parent))?.parse::<u64>()?;
+        let time = match fs::read_to_string(self.receipt(parent)) {
+            Ok(t) => t.trim().parse::<u64>()?,
+            // A chain restored from block files has no receipts from the machine
+            // that first admitted it. Fall back to the validated parent header time.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.entries
+                    .get(parent)
+                    .ok_or("unknown parent")?
+                    .block
+                    .h
+                    .timestamp
+            }
+            Err(e) => return Err(e.into()),
+        };
         Ok(time.checked_add(300).ok_or("time overflow")?)
     }
     fn record_time(&self, id: &Hash, parent: &Hash, clock: u64, persist: bool) -> R<()> {
@@ -85,6 +98,15 @@ impl Chain {
         self.ingest_at(b, persist, now()?)
     }
     fn ingest_at(&mut self, b: Block, persist: bool, clock: u64) -> R<String> {
+        self.accept(b, persist, Some(clock))
+    }
+    /// Replay a block already stored on disk. Consensus rules are checked again.
+    /// Local admission policy (wall clock and reward receipts) is not: it was
+    /// applied when the block first arrived and may not exist on this machine.
+    fn load(&mut self, b: Block) -> R<String> {
+        self.accept(b, false, None)
+    }
+    fn accept(&mut self, b: Block, persist: bool, clock: Option<u64>) -> R<String> {
         if self.entries.len() >= LIMIT {
             return Err("bounded development run full".into());
         }
@@ -92,8 +114,11 @@ impl Chain {
         if self.entries.contains_key(&id) {
             return Err("duplicate block".into());
         }
-        if b.h.timestamp > clock.saturating_add(if phased(self.initial.net) { 0 } else { 120 }) {
-            return Err("future timestamp".into());
+        if let Some(clock) = clock {
+            let slack = if phased(self.initial.net) { 0 } else { 120 };
+            if b.h.timestamp > clock.saturating_add(slack) {
+                return Err("future timestamp".into());
+            }
         }
         let (parent, prev) = if b.h.prev_block_id == self.initial.net {
             (&self.initial, EMPTY)
@@ -105,8 +130,10 @@ impl Chain {
             (&e.state, e.tape)
         };
         let state = parent.verify(&b, &mut self.worker)?;
-        if self.initial.net == qtst() && !self.receipts.as_os_str().is_empty() {
-            self.record_time(&id, &b.h.prev_block_id, clock, persist)?;
+        if let Some(clock) = clock {
+            if self.initial.net == qtst() && !self.receipts.as_os_str().is_empty() {
+                self.record_time(&id, &b.h.prev_block_id, clock, persist)?;
+            }
         }
         let (_, tape) = record(&b.wave_seed(), &prev);
         let label = format!("{:06}-{}.blk", b.h.height, hex::encode(id));
@@ -332,6 +359,29 @@ impl Chain {
         }
     }
 }
+/// Rebuild chain state from the stored block files alone.
+fn replay_dir(chain: &mut Chain) -> R<()> {
+    let mut files = vec![];
+    for f in fs::read_dir(&chain.dir)? {
+        let p = f?.path();
+        if p.extension().is_some_and(|e| e == "blk") {
+            files.push(p)
+        }
+    }
+    files.sort();
+    for p in files {
+        if p.metadata()?.len() > 5551 {
+            return Err("oversize block".into());
+        }
+        let b = Block::parse(&fs::read(&p)?)?;
+        let expected = format!("{:06}-{}.blk", b.h.height, hex::encode(b.h.block_id()));
+        if p.file_name().unwrap() != expected.as_str() {
+            return Err("block filename mismatch".into());
+        }
+        chain.load(b)?;
+    }
+    Ok(())
+}
 fn main() -> R<()> {
     let a: Vec<_> = env::args().collect();
     if a.len() >= 3 && a[1] == "--audit-shared" {
@@ -431,25 +481,7 @@ fn main() -> R<()> {
         entries: BTreeMap::new(),
         worker: Worker::default(),
     };
-    let mut files = vec![];
-    for f in fs::read_dir(&chain.dir)? {
-        let p = f?.path();
-        if p.extension().is_some_and(|e| e == "blk") {
-            files.push(p)
-        }
-    }
-    files.sort();
-    for p in files {
-        if p.metadata()?.len() > 5551 {
-            return Err("oversize block".into());
-        }
-        let b = Block::parse(&fs::read(&p)?)?;
-        let expected = format!("{:06}-{}.blk", b.h.height, hex::encode(b.h.block_id()));
-        if p.file_name().unwrap() != expected.as_str() {
-            return Err("block filename mismatch".into());
-        }
-        chain.ingest(b, false)?;
-    }
+    replay_dir(&mut chain)?;
     if net == mainnet_id() && a[3] != "QOIN-RC-EMPTY" && chain.entries.is_empty() {
         let bytes = hex::decode(include_str!("../../../scripts/rc-genesis.hex").trim())?;
         chain.ingest(Block::parse(&bytes)?, true)?;
@@ -589,6 +621,64 @@ fn reward_spacing_and_restart() -> R<()> {
     c.ingest_at(next, true, start + 300)?;
     assert_eq!(c.state().issued, 2674164840);
     fs::remove_dir_all(d)?;
+    Ok(())
+}
+
+#[test]
+fn restore_without_receipts_or_clock() -> R<()> {
+    let base = env::temp_dir().join(format!(
+        "qtst-restore-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    let (blocks, old, new) = (base.join("blocks"), base.join("old"), base.join("new"));
+    for p in [&blocks, &old, &new] {
+        fs::create_dir_all(p)?;
+    }
+    let chain = |receipts: &PathBuf| Chain {
+        pending: Default::default(),
+        round: None,
+        dir: blocks.clone(),
+        receipts: receipts.clone(),
+        initial: State::new(qtst()),
+        tip: qtst(),
+        entries: BTreeMap::new(),
+        worker: Worker::default(),
+    };
+    fn mine(c: &mut Chain, time: u64, salt: u8) -> R<Block> {
+        let mut b = c.state().template([3; 32], None, time)?;
+        b.seal(
+            [salt; 32],
+            qoin_primitives::tape_b::WaveHalf::full(b.wave_seed(), false),
+        );
+        while !c.worker.valid(&b.h, &qtst())? {
+            b.h.nonce += 1;
+        }
+        Ok(b)
+    }
+    // Original machine: two rewards, admitted with receipts and a wall clock.
+    let mut a = chain(&old);
+    let t = a.initial.timestamp;
+    let first = mine(&mut a, t, 7)?;
+    a.ingest_at(first, true, t + 1000)?;
+    let second = mine(&mut a, t + 300, 8)?;
+    a.ingest_at(second, true, t + 1300)?;
+
+    // Restored machine: the same block files, none of the old receipts, no clock.
+    let mut b = chain(&new);
+    replay_dir(&mut b)?;
+    assert_eq!(b.tip, a.tip);
+    assert_eq!(b.state().issued, a.state().issued);
+    assert_eq!(b.state().coins, a.state().coins);
+    assert!(fs::read_dir(&new)?.next().is_none(), "replay must not write receipts");
+
+    // Mining continues from the parent header time when its receipt is missing.
+    let parent = b.state().timestamp;
+    let third = mine(&mut b, parent + 300, 9)?;
+    b.ingest_at(third, true, parent + 300)?;
+    assert_eq!(b.state().next, 3);
+    assert!(b.state().issued > a.state().issued);
+    fs::remove_dir_all(base)?;
     Ok(())
 }
 

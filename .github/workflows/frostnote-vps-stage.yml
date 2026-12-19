@@ -1,0 +1,60 @@
+name: Stage frost-qore on the VPS
+# Builds frost-qore and copies it to ~frostdeploy/frost-qore-staged on the
+# VPS runner. It never installs, starts or stops anything: installing needs
+# root and is done by hand (see the root command in the job summary).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/frostnote-vps-stage.yml']
+permissions:
+  contents: read
+concurrency:
+  group: frostnote-vps-stage
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'FrosTether/Frostnote' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build frost-qore
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config
+          rustup toolchain install 1.88.0 --profile minimal
+          rustup override set 1.88.0
+          cargo build --locked --release -p frost-qore
+          mkdir -p stage
+          cp target/release/frost-qore deploy/frost-qore.service stage/
+          git rev-parse HEAD > stage/COMMIT
+          (cd stage && sha256sum frost-qore frost-qore.service COMMIT > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frost-qore-vps
+          path: stage/
+          if-no-files-found: error
+  stage:
+    needs: build
+    runs-on: frostnote-vps-test
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: frost-qore-vps
+          path: incoming
+      - name: Stage for manual install
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = frostqoin-cloudzy
+          test "$(id -un)" = frostdeploy
+          cd incoming && sha256sum -c SHA256SUMS && cd ..
+          chmod 0755 incoming/frost-qore
+          incoming/frost-qore --qtst-id
+          dest="$HOME/frost-qore-staged"
+          rm -rf "$dest.new" && mkdir -p "$dest.new"
+          cp incoming/* "$dest.new/"
+          rm -rf "$dest" && mv "$dest.new" "$dest"
+          echo "Staged commit $(cat "$dest/COMMIT") in $dest" | tee -a "$GITHUB_STEP_SUMMARY"

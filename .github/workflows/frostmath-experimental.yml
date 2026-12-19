@@ -1,0 +1,14 @@
+name: FrostMath experimental
+on:
+  push:
+    branches: [dev/frostmath-wave]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prototype:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.88.0 --profile minimal
+      - run: cargo +1.88.0 test --locked --release -p qoin-primitives
